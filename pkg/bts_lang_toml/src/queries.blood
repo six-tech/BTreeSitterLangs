@@ -1,0 +1,8 @@
+/// Bundled MIT `highlights.scm` and `folds.scm` queries for TOML (tree-sitter-grammars/tree-sitter-toml @ v0.7.0 (64b56832)).
+namespace bts_lang_toml
+
+/// Bundled Tree-sitter highlight query for TOML.
+pub const HIGHLIGHTS_SCM: str = "; Properties\n;-----------\n\n(bare_key) @type\n\n(quoted_key) @string\n\n(pair\n  (bare_key)) @property\n\n(pair\n  (dotted_key\n    (bare_key) @property))\n\n; Literals\n;---------\n\n(boolean) @boolean\n\n(comment) @comment\n\n(string) @string\n\n[\n  (integer)\n  (float)\n] @number\n\n[\n  (offset_date_time)\n  (local_date_time)\n  (local_date)\n  (local_time)\n] @string.special\n\n; Punctuation\n;------------\n\n[\n  \".\"\n  \",\"\n] @punctuation.delimiter\n\n\"=\" @operator\n\n[\n  \"[\"\n  \"]\"\n  \"[[\"\n  \"]]\"\n  \"{\"\n  \"}\"\n] @punctuation.bracket\n"
+
+/// Bundled MIT code-folding query for TOML.
+pub const FOLDS_SCM: str = "; MIT folds.scm for TOML\n[\n  (table)\n  (table_array_element)\n  (array)\n  (inline_table)\n  (string)\n] @fold\n"

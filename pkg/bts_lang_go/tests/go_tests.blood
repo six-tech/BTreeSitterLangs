@@ -1,0 +1,115 @@
+/// Parity, incremental-edit, highlight, and fold tests for Go (`REQ-21`).
+namespace bts_lang_go
+
+priv fn go_tree_sexp(tree: bts_runtime.Tree, lang: bts_runtime.Language) -> str {
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let .Ok(s) = try out.to_str() else { return "" }
+    s
+}
+
+priv fn go_root_sexp(tree: bts_runtime.Tree, root: u32, lang: bts_runtime.Language) -> str {
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp_root(tree, root, lang, mut out)
+    let .Ok(s) = try out.to_str() else { return "" }
+    s
+}
+
+priv fn go_has_token(lines: Vec<bts_core.LineHighlights>, want: bts_core.HighlightToken) -> bool {
+    for lh in lines {
+        for sp in lh.spans {
+            if sp.token == want {
+                return true
+            }
+        }
+    }
+    false
+}
+
+test "go golden S-expression parity matches upstream libtree-sitter byte-for-byte" {
+    let b = bundle()
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    // Case 1: 01_pkg_struct.go
+    let src_0: str = "package demo\n\nimport (\n\t\"fmt\"\n\t\"strings\"\n)\n\n// Widget holds state.\ntype Widget struct {\n\tName  string\n\tCount int\n}\n\nfunc (w *Widget) Describe() string {\n\tif w == nil {\n\t\treturn \"nil\"\n\t}\n\treturn fmt.Sprintf(\"%s:%d\", strings.ToUpper(w.Name), w.Count)\n}\n"
+    let want_0: str = "(source_file (package_clause (package_identifier)) (import_declaration (import_spec_list (import_spec path: (interpreted_string_literal (interpreted_string_literal_content))) (import_spec path: (interpreted_string_literal (interpreted_string_literal_content))))) (comment) (type_declaration (type_spec name: (type_identifier) type: (struct_type (field_declaration_list (field_declaration name: (field_identifier) type: (type_identifier)) (field_declaration name: (field_identifier) type: (type_identifier)))))) (method_declaration receiver: (parameter_list (parameter_declaration name: (identifier) type: (pointer_type (type_identifier)))) name: (field_identifier) parameters: (parameter_list) result: (type_identifier) body: (block (statement_list (if_statement condition: (binary_expression left: (identifier) right: (nil)) consequence: (block (statement_list (return_statement (expression_list (interpreted_string_literal (interpreted_string_literal_content))))))) (return_statement (expression_list (call_expression function: (selector_expression operand: (identifier) field: (field_identifier)) arguments: (argument_list (interpreted_string_literal (interpreted_string_literal_content)) (call_expression function: (selector_expression operand: (identifier) field: (field_identifier)) arguments: (argument_list (selector_expression operand: (identifier) field: (field_identifier)))) (selector_expression operand: (identifier) field: (field_identifier))))))))))"
+    let tree_0 = b.parse_fresh(mut p, lang, src_0)
+    let got_0 = go_tree_sexp(tree_0, lang)
+    assert got_0 == want_0
+    // Case 2: 02_concurrency.go
+    let src_1: str = "package demo\n\nfunc sumSlice(xs []int) int {\n\ttotal := 0\n\tfor _, v := range xs {\n\t\ttotal += v\n\t}\n\treturn total\n}\n\nfunc worker(ch chan int) int {\n\tdefer func() { _ = len(\"ok\") }()\n\traw := `raw\\nstring`\n\tr := 'g'\n\t_ = raw\n\t_ = r\n\tselect {\n\tcase v := <-ch:\n\t\treturn v\n\tdefault:\n\t\treturn 0\n\t}\n}\n"
+    let want_1: str = "(source_file (package_clause (package_identifier)) (function_declaration name: (identifier) parameters: (parameter_list (parameter_declaration name: (identifier) type: (slice_type element: (type_identifier)))) result: (type_identifier) body: (block (statement_list (short_var_declaration left: (expression_list (identifier)) right: (expression_list (int_literal))) (for_statement (range_clause left: (expression_list (identifier) (identifier)) right: (identifier)) body: (block (statement_list (assignment_statement left: (expression_list (identifier)) right: (expression_list (identifier)))))) (return_statement (expression_list (identifier)))))) (function_declaration name: (identifier) parameters: (parameter_list (parameter_declaration name: (identifier) type: (channel_type value: (type_identifier)))) result: (type_identifier) body: (block (statement_list (defer_statement (call_expression function: (func_literal parameters: (parameter_list) body: (block (statement_list (assignment_statement left: (expression_list (identifier)) right: (expression_list (call_expression function: (identifier) arguments: (argument_list (interpreted_string_literal (interpreted_string_literal_content))))))))) arguments: (argument_list))) (short_var_declaration left: (expression_list (identifier)) right: (expression_list (raw_string_literal (raw_string_literal_content)))) (short_var_declaration left: (expression_list (identifier)) right: (expression_list (rune_literal))) (assignment_statement left: (expression_list (identifier)) right: (expression_list (identifier))) (assignment_statement left: (expression_list (identifier)) right: (expression_list (identifier))) (select_statement (communication_case communication: (receive_statement left: (expression_list (identifier)) right: (unary_expression operand: (identifier))) (statement_list (return_statement (expression_list (identifier))))) (default_case (statement_list (return_statement (expression_list (int_literal))))))))))"
+    let tree_1 = b.parse_fresh(mut p, lang, src_1)
+    let got_1 = go_tree_sexp(tree_1, lang)
+    assert got_1 == want_1
+    // Case 3: 03_edit_before.go
+    let src_2: str = "package demo\n\nfunc double(n int) int {\n\treturn n + n\n}\n"
+    let want_2: str = "(source_file (package_clause (package_identifier)) (function_declaration name: (identifier) parameters: (parameter_list (parameter_declaration name: (identifier) type: (type_identifier))) result: (type_identifier) body: (block (statement_list (return_statement (expression_list (binary_expression left: (identifier) right: (identifier))))))))"
+    let tree_2 = b.parse_fresh(mut p, lang, src_2)
+    let got_2 = go_tree_sexp(tree_2, lang)
+    assert got_2 == want_2
+    // Case 4: 04_edit_after.go
+    let src_3: str = "package demo\n\nfunc double(n int) int {\n\treturn n * 2\n}\n"
+    let want_3: str = "(source_file (package_clause (package_identifier)) (function_declaration name: (identifier) parameters: (parameter_list (parameter_declaration name: (identifier) type: (type_identifier))) result: (type_identifier) body: (block (statement_list (return_statement (expression_list (binary_expression left: (identifier) right: (int_literal))))))))"
+    let tree_3 = b.parse_fresh(mut p, lang, src_3)
+    let got_3 = go_tree_sexp(tree_3, lang)
+    assert got_3 == want_3
+}
+
+test "go incremental edit parity matches fresh parse and upstream golden" {
+    let b = bundle()
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let before_src: str = "package demo\n\nfunc double(n int) int {\n\treturn n + n\n}\n"
+    let after_src: str = "package demo\n\nfunc double(n int) int {\n\treturn n * 2\n}\n"
+    let want_after: str = "(source_file (package_clause (package_identifier)) (function_declaration name: (identifier) parameters: (parameter_list (parameter_declaration name: (identifier) type: (type_identifier))) result: (type_identifier) body: (block (statement_list (return_statement (expression_list (binary_expression left: (identifier) right: (int_literal))))))))"
+    let tree = b.parse_fresh(mut p, lang, before_src)
+    let rt_edit = bts_runtime.InputEdit {
+        start_byte: 49u32,
+        old_end_byte: 52u32,
+        new_end_byte: 52u32,
+        start_point: bts_runtime.Point { row: 3u32, col: 10u32 },
+        old_end_point: bts_runtime.Point { row: 3u32, col: 13u32 },
+        new_end_point: bts_runtime.Point { row: 3u32, col: 13u32 },
+    }
+    let edited_root = bts_runtime.parser_apply_edit(mut p, mut tree, rt_edit)
+    let new_root = b.parse_incremental_from(mut p, mut tree, lang, after_src, edited_root)
+    let got_persistent = go_root_sexp(tree, new_root, lang)
+    assert got_persistent == want_after
+
+    let tree2 = b.parse_fresh(mut p, lang, before_src)
+    let edited_root2 = bts_runtime.parser_apply_edit(mut p, mut tree2, rt_edit)
+    b.parse_incremental(mut p, mut tree2, lang, after_src, edited_root2, after_src.len() + 64u64)
+    let got_inplace = go_tree_sexp(tree2, lang)
+    assert got_inplace == want_after
+}
+
+test "go highlights and folds compile and produce accurate spans and nested folds" {
+    let reg = bts_core.LanguageRegistry.new()
+    register(mut reg)
+    assert reg.has_bundle("go")
+    let hl = reg.highlighter_for("go")?
+    assert hl.kind() == .TreeSitter
+    let src: str = "package demo\n\nimport (\n\t\"fmt\"\n\t\"strings\"\n)\n\n// Widget holds state.\ntype Widget struct {\n\tName  string\n\tCount int\n}\n\nfunc makeWidget(name string) Widget {\n\treturn Widget{Name: name, Count: 1}\n}\n\nfunc (w *Widget) Describe() string {\n\tif w == nil {\n\t\treturn \"nil\"\n\t}\n\treturn fmt.Sprintf(\"%s:%d\", strings.ToUpper(w.Name), w.Count)\n}\n"
+    let out = Vec.new<bts_core.LineHighlights>()
+    assert hl.highlight_range(src, 0u32, 64u32, 0u32, mut out)
+    assert out.len() > 0u64
+    assert go_has_token(out, .Keyword)
+    assert go_has_token(out, .Comment)
+    assert go_has_token(out, .String)
+    assert go_has_token(out, .Number)
+    assert go_has_token(out, .Built)
+    assert go_has_token(out, .Attr)
+    assert go_has_token(out, .Title)
+
+    let b = bundle()
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let fold_src: str = "package demo\n\nimport (\n\t\"fmt\"\n\t\"strings\"\n)\n\n// Widget holds state.\ntype Widget struct {\n\tName  string\n\tCount int\n}\n\nfunc (w *Widget) Describe() string {\n\tif w == nil {\n\t\treturn \"nil\"\n\t}\n\treturn fmt.Sprintf(\"%s:%d\", strings.ToUpper(w.Name), w.Count)\n}\n"
+    let ftree = b.parse_fresh(mut p, lang, fold_src)
+    let folds = bts_core.extract_folds(b, lang, ftree, fold_src)?
+    assert folds.len() >= 3u64
+    for r in folds {
+        assert r.start_line < r.end_line
+    }
+}

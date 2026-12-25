@@ -1,0 +1,111 @@
+/// Parity, incremental-edit, highlight, and fold tests for Diff (`REQ-21`).
+namespace bts_lang_diff
+
+priv fn diff_tree_sexp(tree: bts_runtime.Tree, lang: bts_runtime.Language) -> str {
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let .Ok(s) = try out.to_str() else { return "" }
+    s
+}
+
+priv fn diff_root_sexp(tree: bts_runtime.Tree, root: u32, lang: bts_runtime.Language) -> str {
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp_root(tree, root, lang, mut out)
+    let .Ok(s) = try out.to_str() else { return "" }
+    s
+}
+
+priv fn diff_has_token(lines: Vec<bts_core.LineHighlights>, want: bts_core.HighlightToken) -> bool {
+    for lh in lines {
+        for sp in lh.spans {
+            if sp.token == want {
+                return true
+            }
+        }
+    }
+    false
+}
+
+test "diff golden S-expression parity matches upstream libtree-sitter byte-for-byte" {
+    let b = bundle()
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    // Case 1: 01_unified.diff
+    let src_0: str = "diff --git a/src/app.c b/src/app.c\nindex 1234567..89abcdef 100644\n--- a/src/app.c\n+++ b/src/app.c\n@@ -1,5 +1,6 @@\n int main(void) {\n-    return 0;\n+    int code = 42;\n+    return code;\n }\n"
+    let want_0: str = "(source (block (command (argument) (filename)) (index (commit) (commit) (mode)) (old_file (filename)) (new_file (filename)) (hunks (hunk location: (location (linerange) (linerange)) changes: (changes (context) (deletion) (addition) (addition) (context))))))"
+    let tree_0 = b.parse_fresh(mut p, lang, src_0)
+    let got_0 = diff_tree_sexp(tree_0, lang)
+    assert got_0 == want_0
+    // Case 2: 02_multi_hunk.diff
+    let src_1: str = "--- a/README.md\n+++ b/README.md\n@@ -1,3 +1,3 @@\n # Title\n-Old line\n+New line\n End\n@@ -10,2 +10,3 @@\n Footer\n+Extra\n"
+    let want_1: str = "(source (old_file (filename)) (new_file (filename)) (location (linerange) (linerange)) (context) (deletion) (addition) (context) (location (linerange) (linerange)) (context) (addition))"
+    let tree_1 = b.parse_fresh(mut p, lang, src_1)
+    let got_1 = diff_tree_sexp(tree_1, lang)
+    assert got_1 == want_1
+    // Case 3: 03_edit_before.diff
+    let src_2: str = "--- a/x.txt\n+++ b/x.txt\n@@ -1,2 +1,2 @@\n-alpha\n+beta\n"
+    let want_2: str = "(source (old_file (filename)) (new_file (filename)) (location (linerange) (linerange)) (deletion) (addition))"
+    let tree_2 = b.parse_fresh(mut p, lang, src_2)
+    let got_2 = diff_tree_sexp(tree_2, lang)
+    assert got_2 == want_2
+    // Case 4: 04_edit_after.diff
+    let src_3: str = "--- a/x.txt\n+++ b/x.txt\n@@ -1,2 +1,2 @@\n-alpha\n+gamma\n"
+    let want_3: str = "(source (old_file (filename)) (new_file (filename)) (location (linerange) (linerange)) (deletion) (addition))"
+    let tree_3 = b.parse_fresh(mut p, lang, src_3)
+    let got_3 = diff_tree_sexp(tree_3, lang)
+    assert got_3 == want_3
+}
+
+test "diff incremental edit parity matches fresh parse and upstream golden" {
+    let b = bundle()
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let before_src: str = "--- a/x.txt\n+++ b/x.txt\n@@ -1,2 +1,2 @@\n-alpha\n+beta\n"
+    let after_src: str = "--- a/x.txt\n+++ b/x.txt\n@@ -1,2 +1,2 @@\n-alpha\n+gamma\n"
+    let want_after: str = "(source (old_file (filename)) (new_file (filename)) (location (linerange) (linerange)) (deletion) (addition))"
+    let tree = b.parse_fresh(mut p, lang, before_src)
+    let rt_edit = bts_runtime.InputEdit {
+        start_byte: 48u32,
+        old_end_byte: 51u32,
+        new_end_byte: 52u32,
+        start_point: bts_runtime.Point { row: 4u32, col: 1u32 },
+        old_end_point: bts_runtime.Point { row: 4u32, col: 4u32 },
+        new_end_point: bts_runtime.Point { row: 4u32, col: 5u32 },
+    }
+    let edited_root = bts_runtime.parser_apply_edit(mut p, mut tree, rt_edit)
+    let new_root = b.parse_incremental_from(mut p, mut tree, lang, after_src, edited_root)
+    let got_persistent = diff_root_sexp(tree, new_root, lang)
+    assert got_persistent == want_after
+
+    let tree2 = b.parse_fresh(mut p, lang, before_src)
+    let edited_root2 = bts_runtime.parser_apply_edit(mut p, mut tree2, rt_edit)
+    b.parse_incremental(mut p, mut tree2, lang, after_src, edited_root2, after_src.len() + 64u64)
+    let got_inplace = diff_tree_sexp(tree2, lang)
+    assert got_inplace == want_after
+}
+
+test "diff highlights and folds compile and produce accurate spans and nested folds" {
+    let reg = bts_core.LanguageRegistry.new()
+    register(mut reg)
+    assert reg.has_bundle("diff")
+    let hl = reg.highlighter_for("diff")?
+    assert hl.kind() == .TreeSitter
+    let src: str = "diff --git a/src/app.c b/src/app.c\nindex 1234567..89abcdef 100644\n--- a/src/app.c\n+++ b/src/app.c\n@@ -1,5 +1,6 @@\n int main(void) {\n-    return 0;\n+    int code = 42;\n+    return code;\n }\n"
+    let out = Vec.new<bts_core.LineHighlights>()
+    assert hl.highlight_range(src, 0u32, 64u32, 0u32, mut out)
+    assert out.len() > 0u64
+    assert diff_has_token(out, .String)
+    assert diff_has_token(out, .Deletion)
+    assert diff_has_token(out, .Attr)
+
+    let b = bundle()
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let fold_src: str = "diff --git a/src/app.c b/src/app.c\nindex 1234567..89abcdef 100644\n--- a/src/app.c\n+++ b/src/app.c\n@@ -1,5 +1,6 @@\n int main(void) {\n-    return 0;\n+    int code = 42;\n+    return code;\n }\n"
+    let ftree = b.parse_fresh(mut p, lang, fold_src)
+    let folds = bts_core.extract_folds(b, lang, ftree, fold_src)?
+    assert folds.len() >= 2u64
+    for r in folds {
+        assert r.start_line < r.end_line
+    }
+}

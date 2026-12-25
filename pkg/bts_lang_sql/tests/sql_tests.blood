@@ -1,0 +1,144 @@
+/// Parity, incremental-edit, highlight, and fold tests for SQL (`REQ-21`).
+namespace bts_lang_sql
+
+priv fn sql_tree_sexp(tree: bts_runtime.Tree, lang: bts_runtime.Language) -> str {
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let .Ok(s) = try out.to_str() else { return "" }
+    s
+}
+
+priv fn sql_root_sexp(tree: bts_runtime.Tree, root: u32, lang: bts_runtime.Language) -> str {
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp_root(tree, root, lang, mut out)
+    let .Ok(s) = try out.to_str() else { return "" }
+    s
+}
+
+priv fn sql_has_token(lines: Vec<bts_core.LineHighlights>, want: bts_core.HighlightToken) -> bool {
+    for lh in lines {
+        for sp in lh.spans {
+            if sp.token == want {
+                return true
+            }
+        }
+    }
+    false
+}
+
+test "sql golden S-expression parity matches upstream libtree-sitter byte-for-byte" {
+    let b = bundle()
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    // Case 1: 01_select_cte.sql
+    let src_0: str = "-- Active user summary\nWITH active_users AS (\n    SELECT id, email, score\n    FROM users\n    WHERE active = TRUE AND score >= 10\n)\nSELECT\n    u.id,\n    COUNT(o.id) AS order_count,\n    CASE\n        WHEN u.score > 90 THEN 'gold'\n        ELSE 'standard'\n    END AS tier\nFROM active_users AS u\nLEFT JOIN orders AS o ON o.user_id = u.id\nGROUP BY u.id, u.score\nORDER BY order_count DESC\nLIMIT 25;\n"
+    let want_0: str = "(program (comment) (statement (keyword_with) (cte (identifier) (keyword_as) (statement (select (keyword_select) (select_expression (term value: (field name: (identifier))) (term value: (field name: (identifier))) (term value: (field name: (identifier))))) (from (keyword_from) (relation (object_reference name: (identifier))) (where (keyword_where) predicate: (binary_expression left: (binary_expression left: (field name: (identifier)) right: (literal (keyword_true))) operator: (keyword_and) right: (binary_expression left: (field name: (identifier)) right: (literal))))))) (select (keyword_select) (select_expression (term value: (field (object_reference name: (identifier)) name: (identifier))) (term value: (invocation (object_reference name: (identifier)) parameter: (term value: (field (object_reference name: (identifier)) name: (identifier)))) (keyword_as) alias: (identifier)) (term value: (case (keyword_case) (keyword_when) (binary_expression left: (field (object_reference name: (identifier)) name: (identifier)) right: (literal)) (keyword_then) (literal) (keyword_else) (literal) (keyword_end)) (keyword_as) alias: (identifier)))) (from (keyword_from) (relation (object_reference name: (identifier)) (keyword_as) alias: (identifier)) (join (keyword_left) (keyword_join) (relation (object_reference name: (identifier)) (keyword_as) alias: (identifier)) (keyword_on) predicate: (binary_expression left: (field (object_reference name: (identifier)) name: (identifier)) right: (field (object_reference name: (identifier)) name: (identifier)))) (group_by (keyword_group) (keyword_by) (field (object_reference name: (identifier)) name: (identifier)) (field (object_reference name: (identifier)) name: (identifier))) (order_by (keyword_order) (keyword_by) (order_target (field name: (identifier)) (direction (keyword_desc)))) (limit (keyword_limit) (literal)))))"
+    let tree_0 = b.parse_fresh(mut p, lang, src_0)
+    let got_0 = sql_tree_sexp(tree_0, lang)
+    assert got_0 == want_0
+    // Case 2: 02_ddl_dollar_quote.sql
+    let src_1: str = "/* Schema and dollar-quoted function */\nCREATE TABLE items (\n    id BIGINT PRIMARY KEY,\n    name VARCHAR(120) NOT NULL,\n    price NUMERIC(10, 2) DEFAULT 0.00\n);\n\nCREATE FUNCTION greet(who TEXT)\nRETURNS TEXT\nLANGUAGE SQL\nAS $$fn$$\n    SELECT $$$$hello $$$$ || who;\n$$fn$$;\n"
+    let want_1: str = "(program (marginalia) (statement (create_table (keyword_create) (keyword_table) (object_reference name: (identifier)) (column_definitions (column_definition name: (identifier) type: (bigint (keyword_bigint)) (keyword_primary) (keyword_key)) (column_definition name: (identifier) type: (varchar (keyword_varchar) size: (literal)) (keyword_not) (keyword_null)) (column_definition name: (identifier) type: (numeric (keyword_numeric) precision: (literal) scale: (literal)) (keyword_default) (literal))))) (statement (create_function (keyword_create) (keyword_function) (object_reference name: (identifier)) (function_arguments (function_argument (identifier) (keyword_text))) (keyword_returns) (keyword_text) (function_language (keyword_language) (identifier)) (function_body (keyword_as) (dollar_quote) (statement (select (keyword_select) (select_expression (term value: (binary_expression left: (literal) operator: (op_other) right: (field name: (identifier))))))) (dollar_quote)))))"
+    let tree_1 = b.parse_fresh(mut p, lang, src_1)
+    let got_1 = sql_tree_sexp(tree_1, lang)
+    assert got_1 == want_1
+    // Case 3: 03_edit_before.sql
+    let src_2: str = "SELECT a, b\nFROM items\nWHERE a = 1;\n"
+    let want_2: str = "(program (statement (select (keyword_select) (select_expression (term value: (field name: (identifier))) (term value: (field name: (identifier))))) (from (keyword_from) (relation (object_reference name: (identifier))) (where (keyword_where) predicate: (binary_expression left: (field name: (identifier)) right: (literal))))))"
+    let tree_2 = b.parse_fresh(mut p, lang, src_2)
+    let got_2 = sql_tree_sexp(tree_2, lang)
+    assert got_2 == want_2
+    // Case 4: 04_edit_after.sql
+    let src_3: str = "SELECT a, b, c\nFROM items\nWHERE a = 99;\n"
+    let want_3: str = "(program (statement (select (keyword_select) (select_expression (term value: (field name: (identifier))) (term value: (field name: (identifier))) (term value: (field name: (identifier))))) (from (keyword_from) (relation (object_reference name: (identifier))) (where (keyword_where) predicate: (binary_expression left: (field name: (identifier)) right: (literal))))))"
+    let tree_3 = b.parse_fresh(mut p, lang, src_3)
+    let got_3 = sql_tree_sexp(tree_3, lang)
+    assert got_3 == want_3
+}
+
+test "sql incremental edit parity matches fresh parse and upstream golden" {
+    let b = bundle()
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let before_src: str = "SELECT a, b\nFROM items\nWHERE a = 1;\n"
+    let after_src: str = "SELECT a, b, c\nFROM items\nWHERE a = 99;\n"
+    let want_after: str = "(program (statement (select (keyword_select) (select_expression (term value: (field name: (identifier))) (term value: (field name: (identifier))) (term value: (field name: (identifier))))) (from (keyword_from) (relation (object_reference name: (identifier))) (where (keyword_where) predicate: (binary_expression left: (field name: (identifier)) right: (literal))))))"
+    let tree = b.parse_fresh(mut p, lang, before_src)
+    let rt_edit = bts_runtime.InputEdit {
+        start_byte: 11u32,
+        old_end_byte: 34u32,
+        new_end_byte: 38u32,
+        start_point: bts_runtime.Point { row: 0u32, col: 11u32 },
+        old_end_point: bts_runtime.Point { row: 2u32, col: 11u32 },
+        new_end_point: bts_runtime.Point { row: 2u32, col: 12u32 },
+    }
+    let edited_root = bts_runtime.parser_apply_edit(mut p, mut tree, rt_edit)
+    let new_root = b.parse_incremental_from(mut p, mut tree, lang, after_src, edited_root)
+    let got_persistent = sql_root_sexp(tree, new_root, lang)
+    assert got_persistent == want_after
+
+    let tree2 = b.parse_fresh(mut p, lang, before_src)
+    let edited_root2 = bts_runtime.parser_apply_edit(mut p, mut tree2, rt_edit)
+    b.parse_incremental(mut p, mut tree2, lang, after_src, edited_root2, after_src.len() + 64u64)
+    let got_inplace = sql_tree_sexp(tree2, lang)
+    assert got_inplace == want_after
+}
+
+test "sql scanner GLR serialize deserialize round-trip is deterministic" {
+    let sc = Scanner.new()
+    let valid: [u8; 3] = [1u8, 0u8, 0u8]
+    let src: [u8] = "$$tag$$body$$tag$$"
+    let lex = bts_runtime.ext_lexer_start(src, 0u32)
+    assert bts_runtime.ExternalScanner.scan(mut sc, valid, mut lex, src)
+    assert lex.result_symbol == 0u16
+
+    let buf1 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc, mut buf1)
+    assert buf1.len() > 0u64 && buf1.len() <= 65535u64
+
+    let sc2 = Scanner.new()
+    bts_runtime.ExternalScanner.deserialize(mut sc2, buf1)
+    let buf2 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc2, mut buf2)
+    assert buf1.len() == buf2.len()
+    for i in 0u64..buf1.len() {
+        assert buf1[i] == buf2[i]
+    }
+
+    // Restored scanner must recognize matching closing tag `$tag$`.
+    let valid_end: [u8; 3] = [0u8, 1u8, 0u8]
+    let end_lex = bts_runtime.ext_lexer_start(src, 9u32)
+    assert bts_runtime.ExternalScanner.scan(mut sc2, valid_end, mut end_lex, src)
+    assert end_lex.result_symbol == 1u16
+
+    let buf3 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc2, mut buf3)
+    assert buf3.len() == 0u64
+}
+
+test "sql highlights and folds compile and produce accurate spans and nested folds" {
+    let reg = bts_core.LanguageRegistry.new()
+    register(mut reg)
+    assert reg.has_bundle("sql")
+    let hl = reg.highlighter_for("sql")?
+    assert hl.kind() == .TreeSitter
+    let src: str = "-- Active user summary\nWITH active_users AS (\n    SELECT id, email, score\n    FROM users\n    WHERE active = TRUE AND score >= 10\n)\nSELECT\n    u.id,\n    COUNT(o.id) AS order_count,\n    CASE\n        WHEN u.score > 90 THEN 'gold'\n        ELSE 'standard'\n    END AS tier\nFROM active_users AS u\nLEFT JOIN orders AS o ON o.user_id = u.id\nGROUP BY u.id, u.score\nORDER BY order_count DESC\nLIMIT 25;\n"
+    let out = Vec.new<bts_core.LineHighlights>()
+    assert hl.highlight_range(src, 0u32, 64u32, 0u32, mut out)
+    assert out.len() > 0u64
+    assert sql_has_token(out, .Keyword)
+    assert sql_has_token(out, .Comment)
+    assert sql_has_token(out, .String)
+    assert sql_has_token(out, .Number)
+
+    let b = bundle()
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let fold_src: str = "-- Active user summary\nWITH active_users AS (\n    SELECT id, email, score\n    FROM users\n    WHERE active = TRUE AND score >= 10\n)\nSELECT\n    u.id,\n    COUNT(o.id) AS order_count,\n    CASE\n        WHEN u.score > 90 THEN 'gold'\n        ELSE 'standard'\n    END AS tier\nFROM active_users AS u\nLEFT JOIN orders AS o ON o.user_id = u.id\nGROUP BY u.id, u.score\nORDER BY order_count DESC\nLIMIT 25;\n"
+    let ftree = b.parse_fresh(mut p, lang, fold_src)
+    let folds = bts_core.extract_folds(b, lang, ftree, fold_src)?
+    assert folds.len() >= 3u64
+    for r in folds {
+        assert r.start_line < r.end_line
+    }
+}

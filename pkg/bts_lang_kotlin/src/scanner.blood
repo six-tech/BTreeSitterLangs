@@ -1,0 +1,556 @@
+/// Pure-Blood `ExternalScanner` for Kotlin (`tree-sitter-grammars/tree-sitter-kotlin` @ `v1.1.0`, ABI 14, stateless).
+namespace bts_lang_kotlin
+
+priv const TOK_SEMI: u16 = 0u16
+priv const TOK_CLASS_MEMBER_SEMI: u16 = 1u16
+priv const TOK_BLOCK_COMMENT: u16 = 2u16
+priv const TOK_NOT_IS: u16 = 3u16
+priv const TOK_IN: u16 = 4u16
+priv const TOK_Q_DOT: u16 = 5u16
+priv const TOK_MULTILINE_STRING_CONTENT: u16 = 6u16
+priv const TOK_CONSTRUCTOR: u16 = 7u16
+priv const TOK_GET: u16 = 8u16
+priv const TOK_SET: u16 = 9u16
+priv const TOK_DOLLAR: u16 = 10u16
+
+priv const MAX_WORD_SIZE: u64 = 16u64
+
+/// Stateless external scanner for Kotlin ASI semicolons, nested block comments, multiline strings,
+/// and contextual operator/keyword disambiguation (`caps: []`).
+@derive(Copy, std.Eq, std.Show)
+pub struct Scanner {}
+
+/// Construct a fresh Kotlin external scanner.
+pub fn Scanner.new() -> Scanner {
+    Scanner {}
+}
+
+priv fn kt_is_wspace(cp: u32) -> bool {
+    cp == ' '
+        || cp == '\t'
+        || cp == '\n'
+        || cp == '\r'
+        || cp == 11u32
+        || cp == 12u32
+        || cp == 0x85u32
+        || cp == 0xA0u32
+        || cp == 0x1680u32
+        || (cp >= 0x2000u32 && cp <= 0x200Au32)
+        || cp == 0x2028u32
+        || cp == 0x2029u32
+        || cp == 0x202Fu32
+        || cp == 0x205Fu32
+        || cp == 0x3000u32
+}
+
+priv fn kt_is_wdigit(cp: u32) -> bool {
+    cp >= '0' && cp <= '9'
+}
+
+priv fn kt_is_walpha(cp: u32) -> bool {
+    (cp >= 'a' && cp <= 'z')
+        || (cp >= 'A' && cp <= 'Z')
+        || (cp >= 0xC0u32 && cp <= 0xD6u32)
+        || (cp >= 0xD8u32 && cp <= 0xF6u32)
+        || (cp >= 0xF8u32 && cp <= 0x2FFu32)
+        || (cp >= 0x370u32 && cp <= 0x1FFFu32)
+}
+
+priv fn kt_is_walnum(cp: u32) -> bool {
+    kt_is_walpha(cp) || kt_is_wdigit(cp)
+}
+
+priv fn kt_scan_word(mut lexer: bts_runtime.ExtLexer, src: [u8], word: [u8]) -> bool {
+    for i in 0u64..word.len() {
+        if lexer.lookahead() != word[i].to_u32() {
+            return false
+        }
+        lexer.advance(src, true)
+    }
+    true
+}
+
+priv fn kt_word_eq(buf: [u8], target: str) -> bool {
+    let tb: [u8] = target
+    if buf.len() != tb.len() {
+        return false
+    }
+    for i in 0u64..buf.len() {
+        if buf[i] != tb[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn kt_fill_scanned_word(mut lexer: bts_runtime.ExtLexer, src: [u8], mut scanned: Vec<u8>) -> bool {
+    if scanned.len() > 0u64 {
+        return true
+    }
+    let i: u64 = 0u64
+    while i < MAX_WORD_SIZE - 1u64 {
+        if !kt_is_walpha(lexer.lookahead()) {
+            if i == 0u64 {
+                return false
+            }
+            break
+        }
+        scanned.push((lexer.lookahead() & 0xFFu32).to_u8())
+        lexer.advance(src, true)
+        i += 1u64
+    }
+    scanned.len() > 0u64
+}
+
+priv fn kt_match_modifier_word(mut lexer: bts_runtime.ExtLexer, src: [u8], mut scanned: Vec<u8>) -> bool {
+    if !kt_fill_scanned_word(mut lexer, src, mut scanned) {
+        return false
+    }
+    kt_word_eq(scanned, "public")
+        || kt_word_eq(scanned, "private")
+        || kt_word_eq(scanned, "protected")
+        || kt_word_eq(scanned, "internal")
+        || kt_word_eq(scanned, "abstract")
+        || kt_word_eq(scanned, "final")
+        || kt_word_eq(scanned, "open")
+        || kt_word_eq(scanned, "override")
+        || kt_word_eq(scanned, "lateinit")
+        || kt_word_eq(scanned, "vararg")
+        || kt_word_eq(scanned, "noinline")
+        || kt_word_eq(scanned, "crossinline")
+        || kt_word_eq(scanned, "external")
+        || kt_word_eq(scanned, "suspend")
+        || kt_word_eq(scanned, "inline")
+}
+
+/// Returns index `0..=8` on match (`0: else, 1: in, 2: instanceof, 3: get, 4: set,
+/// 5: constructor, 6: by, 7: as, 8: where`), or `255u8` on miss.
+priv fn kt_match_semi_keyword(mut lexer: bts_runtime.ExtLexer, src: [u8], mut scanned: Vec<u8>) -> u8 {
+    if !kt_fill_scanned_word(mut lexer, src, mut scanned) {
+        return 255u8
+    }
+    if kt_word_eq(scanned, "else") { return 0u8 }
+    if kt_word_eq(scanned, "in") { return 1u8 }
+    if kt_word_eq(scanned, "instanceof") { return 2u8 }
+    if kt_word_eq(scanned, "get") { return 3u8 }
+    if kt_word_eq(scanned, "set") { return 4u8 }
+    if kt_word_eq(scanned, "constructor") { return 5u8 }
+    if kt_word_eq(scanned, "by") { return 6u8 }
+    if kt_word_eq(scanned, "as") { return 7u8 }
+    if kt_word_eq(scanned, "where") { return 8u8 }
+    255u8
+}
+
+priv fn kt_scan_comment(valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    if bts_runtime.ext_valid(valid_symbols, TOK_DOLLAR) {
+        return false
+    }
+    if lexer.lookahead() != '/' {
+        return false
+    }
+    lexer.advance(src, false)
+    if lexer.lookahead() != '*' {
+        return false
+    }
+    lexer.advance(src, false)
+
+    let after_star = false
+    let nesting_depth: u32 = 1u32
+    while true {
+        let la = lexer.lookahead()
+        if la == 0u32 {
+            return false
+        } else if la == '*' {
+            lexer.advance(src, false)
+            after_star = true
+        } else if la == '/' {
+            if after_star {
+                lexer.advance(src, false)
+                after_star = false
+                nesting_depth -= 1u32
+                if nesting_depth == 0u32 {
+                    lexer.set_result_symbol(TOK_BLOCK_COMMENT)
+                    lexer.mark_end()
+                    return true
+                }
+            } else {
+                lexer.advance(src, false)
+                after_star = false
+                if lexer.lookahead() == '*' {
+                    nesting_depth += 1u32
+                    lexer.advance(src, false)
+                }
+            }
+        } else {
+            lexer.advance(src, false)
+            after_star = false
+        }
+    }
+    false
+}
+
+priv fn kt_scan_q_dot_and_comment(valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    if bts_runtime.ext_valid(valid_symbols, TOK_Q_DOT) {
+        while !lexer.eof() && kt_is_wspace(lexer.lookahead()) {
+            lexer.advance(src, true)
+        }
+        if lexer.lookahead() == '?' {
+            lexer.advance(src, false)
+            while !lexer.eof() && kt_is_wspace(lexer.lookahead()) {
+                lexer.advance(src, true)
+            }
+            if lexer.lookahead() == '.' {
+                lexer.advance(src, false)
+                lexer.set_result_symbol(TOK_Q_DOT)
+                lexer.mark_end()
+                return true
+            }
+        }
+    }
+    kt_scan_comment(valid_symbols, mut lexer, src)
+}
+
+priv fn kt_continue_from_not_is(valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    if lexer.lookahead() == 'i' {
+        lexer.advance(src, false)
+        if lexer.lookahead() == 's' {
+            lexer.advance(src, false)
+            lexer.set_result_symbol(TOK_NOT_IS)
+            lexer.mark_end()
+            return !kt_is_walnum(lexer.lookahead())
+        }
+    }
+    if bts_runtime.ext_valid(valid_symbols, TOK_IN) {
+        if lexer.lookahead() == 'i' {
+            lexer.advance(src, false)
+            if lexer.lookahead() == 'n' {
+                lexer.advance(src, false)
+                lexer.set_result_symbol(TOK_IN)
+                lexer.mark_end()
+                return !kt_is_walnum(lexer.lookahead())
+            }
+        }
+    }
+    kt_scan_q_dot_and_comment(valid_symbols, mut lexer, src)
+}
+
+priv fn kt_is_semi_keyword_start(la: u32) -> bool {
+    la == 'e'
+        || la == 'i'
+        || la == 'g'
+        || la == 's'
+        || la == 'p'
+        || la == 'a'
+        || la == 'f'
+        || la == 'o'
+        || la == 'l'
+        || la == 'v'
+        || la == 'n'
+        || la == 'c'
+        || la == 'b'
+        || la == 'w'
+}
+
+priv fn kt_is_no_semi_punct(la: u32) -> bool {
+    la == ','
+        || la == '.'
+        || la == ':'
+        || la == '*'
+        || la == '%'
+        || la == '>'
+        || la == '<'
+        || la == '='
+        || la == '{'
+        || la == '['
+        || la == '|'
+        || la == '&'
+        || la == '/'
+}
+
+impl bts_runtime.ExternalScanner for Scanner {
+    fn reset(mut _s: Scanner) {}
+
+    fn serialize(_s: Scanner, mut buf: Vec<u8>) {
+        buf.clear()
+    }
+
+    fn deserialize(mut _s: Scanner, _bytes: [u8]) {}
+
+    fn scan(
+        mut _s: Scanner,
+        valid_symbols: [u8],
+        mut lexer: bts_runtime.ExtLexer,
+        src: [u8],
+    ) -> bool {
+        if bts_runtime.ext_valid(valid_symbols, TOK_MULTILINE_STRING_CONTENT) {
+            let did_advance = false
+            lexer.set_result_symbol(TOK_MULTILINE_STRING_CONTENT)
+            while !lexer.eof() {
+                let la = lexer.lookahead()
+                if la == '$' {
+                    lexer.mark_end()
+                    lexer.advance(src, false)
+                    if kt_is_walpha(lexer.lookahead()) || lexer.lookahead() == '{' {
+                        return did_advance
+                    }
+                    did_advance = true
+                } else if la == '"' {
+                    lexer.mark_end()
+                    lexer.advance(src, false)
+                    if lexer.lookahead() == '"' {
+                        lexer.advance(src, false)
+                        if lexer.lookahead() == '"' {
+                            lexer.advance(src, false)
+                            if lexer.lookahead() == '"' {
+                                lexer.advance(src, false)
+                            }
+                            return did_advance
+                        }
+                    }
+                    did_advance = true
+                } else {
+                    lexer.advance(src, false)
+                    did_advance = true
+                }
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_SEMI)
+            || bts_runtime.ext_valid(valid_symbols, TOK_CLASS_MEMBER_SEMI)
+        {
+            lexer.set_result_symbol(if bts_runtime.ext_valid(valid_symbols, TOK_SEMI) {
+                TOK_SEMI
+            } else {
+                TOK_CLASS_MEMBER_SEMI
+            })
+            lexer.mark_end()
+            let saw_newline = false
+            while true {
+                if lexer.eof() {
+                    return true
+                }
+                if lexer.lookahead() == ';' {
+                    lexer.advance(src, false)
+                    lexer.mark_end()
+                    return true
+                }
+                if !kt_is_wspace(lexer.lookahead()) {
+                    break
+                }
+                if lexer.lookahead() == '\n' {
+                    lexer.advance(src, true)
+                    saw_newline = true
+                    break
+                }
+                if lexer.lookahead() == '\r' {
+                    lexer.advance(src, true)
+                    if lexer.lookahead() == '\n' {
+                        lexer.advance(src, true)
+                    }
+                    saw_newline = true
+                    break
+                }
+                lexer.advance(src, true)
+            }
+
+            while !lexer.eof() && kt_is_wspace(lexer.lookahead()) {
+                lexer.advance(src, true)
+            }
+            if lexer.lookahead() == '/' {
+                return kt_scan_comment(valid_symbols, mut lexer, src)
+            }
+
+            if !saw_newline {
+                let la = lexer.lookahead()
+                if la == '!' {
+                    lexer.advance(src, true)
+                    return kt_continue_from_not_is(valid_symbols, mut lexer, src)
+                }
+                if la == '?' {
+                    if bts_runtime.ext_valid(valid_symbols, TOK_Q_DOT) {
+                        return kt_scan_q_dot_and_comment(valid_symbols, mut lexer, src)
+                    }
+                    return false
+                }
+                if la == 'i' {
+                    return kt_scan_word(mut lexer, src, b"import")
+                }
+                if la == ';' {
+                    lexer.advance(src, false)
+                    lexer.mark_end()
+                    return true
+                }
+                return false
+            }
+
+            let scanned_word = Vec.with_capacity<u8>(MAX_WORD_SIZE)
+            while true {
+                let la = lexer.lookahead()
+                if kt_is_no_semi_punct(la) {
+                    return false
+                }
+                if la == '+' {
+                    lexer.advance(src, true)
+                    if lexer.lookahead() == '+' {
+                        return true
+                    }
+                    return kt_is_wdigit(lexer.lookahead())
+                }
+                if la == '-' {
+                    lexer.advance(src, true)
+                    if lexer.lookahead() == '-' {
+                        return true
+                    }
+                    return kt_is_wdigit(lexer.lookahead())
+                }
+                if la == '!' {
+                    lexer.advance(src, true)
+                    if lexer.lookahead() == 'i' && bts_runtime.ext_valid(valid_symbols, TOK_NOT_IS) {
+                        lexer.advance(src, true)
+                        if lexer.lookahead() == 's' {
+                            lexer.advance(src, true)
+                            if !kt_is_walnum(lexer.lookahead()) {
+                                return true
+                            }
+                        }
+                    }
+                    return lexer.lookahead() != '='
+                }
+                if la == '?' {
+                    if bts_runtime.ext_valid(valid_symbols, TOK_Q_DOT) {
+                        return kt_scan_q_dot_and_comment(valid_symbols, mut lexer, src)
+                    }
+                    return true
+                }
+                if kt_is_semi_keyword_start(la) {
+                    while kt_match_modifier_word(mut lexer, src, mut scanned_word) {
+                        scanned_word.clear()
+                        while !lexer.eof() && kt_is_wspace(lexer.lookahead()) {
+                            lexer.advance(src, true)
+                        }
+                    }
+                    let idx = kt_match_semi_keyword(mut lexer, src, mut scanned_word)
+                    let res = idx != 255u8
+                    if idx == 5u8 {
+                        while !lexer.eof() && kt_is_wspace(lexer.lookahead()) {
+                            lexer.advance(src, true)
+                        }
+                        if bts_runtime.ext_valid(valid_symbols, TOK_CLASS_MEMBER_SEMI)
+                            || lexer.lookahead() == '.'
+                            || lexer.lookahead() == '='
+                        {
+                            return true
+                        }
+                    } else if idx == 0u8 {
+                        while !lexer.eof() && kt_is_wspace(lexer.lookahead()) {
+                            lexer.advance(src, true)
+                        }
+                        if lexer.lookahead() == '-' {
+                            lexer.advance(src, true)
+                            if lexer.lookahead() == '>' {
+                                return true
+                            }
+                        }
+                    } else if idx == 3u8
+                        && (!bts_runtime.ext_valid(valid_symbols, TOK_GET) || lexer.lookahead() == '[')
+                    {
+                        return true
+                    } else if idx == 4u8
+                        && (!bts_runtime.ext_valid(valid_symbols, TOK_SET)
+                            || lexer.lookahead() == '['
+                            || lexer.lookahead() == '('
+                            || lexer.lookahead() == '.')
+                    {
+                        if lexer.lookahead() == '(' && bts_runtime.ext_valid(valid_symbols, TOK_SET) {
+                            while lexer.lookahead() != ')' && !lexer.eof() {
+                                lexer.advance(src, true)
+                            }
+                            lexer.advance(src, true)
+                            while !lexer.eof() && kt_is_wspace(lexer.lookahead()) {
+                                if lexer.lookahead() == '\n' {
+                                    return true
+                                }
+                                lexer.advance(src, true)
+                            }
+                            return false
+                        }
+                        return true
+                    } else if idx == 1u8 && bts_runtime.ext_valid(valid_symbols, TOK_IN) {
+                        return true
+                    }
+                    return !res
+                }
+                if la == ';' {
+                    lexer.advance(src, false)
+                    lexer.mark_end()
+                    return true
+                }
+                if la == '@' {
+                    if bts_runtime.ext_valid(valid_symbols, TOK_CONSTRUCTOR) {
+                        while !lexer.eof() && !kt_is_wspace(lexer.lookahead()) {
+                            lexer.advance(src, true)
+                        }
+                        while !lexer.eof() && kt_is_wspace(lexer.lookahead()) {
+                            lexer.advance(src, true)
+                        }
+                        return !kt_scan_word(mut lexer, src, b"constructor")
+                    }
+                    if bts_runtime.ext_valid(valid_symbols, TOK_GET)
+                        || bts_runtime.ext_valid(valid_symbols, TOK_SET)
+                    {
+                        let saw_paren = false
+                        while !lexer.eof()
+                            && (if saw_paren {
+                                lexer.lookahead() != '\n'
+                            } else {
+                                !kt_is_wspace(lexer.lookahead())
+                            })
+                        {
+                            lexer.advance(src, true)
+                            if lexer.lookahead() == '(' {
+                                saw_paren = true
+                            }
+                            if lexer.lookahead() == ')' {
+                                saw_paren = false
+                            }
+                        }
+                        while !lexer.eof() && kt_is_wspace(lexer.lookahead()) {
+                            lexer.advance(src, true)
+                        }
+                        if lexer.lookahead() == '/' {
+                            return true
+                        }
+                        continue
+                    }
+                    return true
+                }
+                return true
+            }
+        }
+
+        while !lexer.eof() && kt_is_wspace(lexer.lookahead()) {
+            lexer.advance(src, true)
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_NOT_IS) {
+            if lexer.lookahead() == '!' {
+                lexer.advance(src, false)
+                return kt_continue_from_not_is(valid_symbols, mut lexer, src)
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_IN) {
+            if lexer.lookahead() == 'i' {
+                lexer.advance(src, false)
+                if lexer.lookahead() == 'n' {
+                    lexer.advance(src, false)
+                    lexer.set_result_symbol(TOK_IN)
+                    lexer.mark_end()
+                    return !kt_is_walnum(lexer.lookahead())
+                }
+            }
+        }
+
+        kt_scan_q_dot_and_comment(valid_symbols, mut lexer, src)
+    }
+}

@@ -1,0 +1,390 @@
+/// Pure-Blood `ExternalScanner` for Python (`tree-sitter/tree-sitter-python` @ `v0.25.0`, ABI 15, stateful).
+namespace bts_lang_python
+
+priv const TOK_NEWLINE: u16 = 0u16
+priv const TOK_INDENT: u16 = 1u16
+priv const TOK_DEDENT: u16 = 2u16
+priv const TOK_STRING_START: u16 = 3u16
+priv const TOK_STRING_CONTENT: u16 = 4u16
+priv const TOK_ESCAPE_INTERPOLATION: u16 = 5u16
+priv const TOK_STRING_END: u16 = 6u16
+priv const TOK_CLOSE_PAREN: u16 = 8u16
+priv const TOK_CLOSE_BRACKET: u16 = 9u16
+priv const TOK_CLOSE_BRACE: u16 = 10u16
+priv const TOK_EXCEPT: u16 = 11u16
+
+priv const FLAG_SINGLE_QUOTE: u8 = 1u8
+priv const FLAG_DOUBLE_QUOTE: u8 = 2u8
+priv const FLAG_BACK_QUOTE: u8 = 4u8
+priv const FLAG_RAW: u8 = 8u8
+priv const FLAG_FORMAT: u8 = 16u8
+priv const FLAG_TRIPLE: u8 = 32u8
+priv const FLAG_BYTES: u8 = 64u8
+
+priv const PY_MAX_SERIALIZE_LEN: u64 = 1024u64
+
+/// Stateful external scanner for Python `INDENT`/`DEDENT`/`NEWLINE` and string/f-string delimiters (`caps: []`).
+pub struct Scanner {
+    priv indents: Vec<u16>
+    priv delimiters: Vec<u8>
+    priv inside_interpolated_string: bool
+}
+
+/// Construct a fresh Python external scanner initialized with base indent `0`.
+pub fn Scanner.new() -> Scanner {
+    Scanner {
+        indents: [0u16],
+        delimiters: Vec.new<u8>(),
+        inside_interpolated_string: false,
+    }
+}
+
+priv fn delim_is_format(d: u8) -> bool { (d & FLAG_FORMAT) != 0u8 }
+priv fn delim_is_raw(d: u8) -> bool { (d & FLAG_RAW) != 0u8 }
+priv fn delim_is_triple(d: u8) -> bool { (d & FLAG_TRIPLE) != 0u8 }
+priv fn delim_is_bytes(d: u8) -> bool { (d & FLAG_BYTES) != 0u8 }
+
+priv fn delim_end_char(d: u8) -> u32 {
+    if (d & FLAG_SINGLE_QUOTE) != 0u8 {
+        return '\''
+    }
+    if (d & FLAG_DOUBLE_QUOTE) != 0u8 {
+        return '"'
+    }
+    if (d & FLAG_BACK_QUOTE) != 0u8 {
+        return '`'
+    }
+    0u32
+}
+
+impl bts_runtime.ExternalScanner for Scanner {
+    fn reset(mut s: Scanner) {
+        s.delimiters.clear()
+        s.indents.clear()
+        s.indents.push(0u16)
+        s.inside_interpolated_string = false
+    }
+
+    fn serialize(s: Scanner, mut buf: Vec<u8>) {
+        buf.clear()
+        buf.push(if s.inside_interpolated_string { 1u8 } else { 0u8 })
+
+        let dcount = if s.delimiters.len() > 255u64 { 255u64 } else { s.delimiters.len() }
+        buf.push(dcount.to_u8())
+        for i in 0u64..dcount {
+            buf.push(s.delimiters[i])
+        }
+
+        let iter: u64 = 1u64
+        while iter < s.indents.len() && buf.len() + 2u64 <= PY_MAX_SERIALIZE_LEN {
+            let v = s.indents[iter]
+            buf.push((v & 0xFFu16).to_u8())
+            buf.push(((v >> 8u16) & 0xFFu16).to_u8())
+            iter += 1u64
+        }
+    }
+
+    fn deserialize(mut s: Scanner, bytes: [u8]) {
+        s.delimiters.clear()
+        s.indents.clear()
+        s.indents.push(0u16)
+        s.inside_interpolated_string = false
+
+        if bytes.len() >= 2u64 {
+            s.inside_interpolated_string = bytes[0u64] != 0u8
+            let dcount = bytes[1u64].to_u64()
+            let pos: u64 = 2u64
+            let d_end = if pos + dcount <= bytes.len() { pos + dcount } else { bytes.len() }
+            while pos < d_end {
+                s.delimiters.push(bytes[pos])
+                pos += 1u64
+            }
+            while pos + 1u64 < bytes.len() {
+                let lo = bytes[pos].to_u16()
+                let hi = bytes[pos + 1u64].to_u16()
+                s.indents.push(lo | (hi << 8u16))
+                pos += 2u64
+            }
+        }
+    }
+
+    fn scan(
+        mut s: Scanner,
+        valid_symbols: [u8],
+        mut lexer: bts_runtime.ExtLexer,
+        src: [u8],
+    ) -> bool {
+        let error_recovery_mode = bts_runtime.ext_valid(valid_symbols, TOK_STRING_CONTENT)
+            && bts_runtime.ext_valid(valid_symbols, TOK_INDENT)
+        let within_brackets = bts_runtime.ext_valid(valid_symbols, TOK_CLOSE_BRACE)
+            || bts_runtime.ext_valid(valid_symbols, TOK_CLOSE_PAREN)
+            || bts_runtime.ext_valid(valid_symbols, TOK_CLOSE_BRACKET)
+
+        let advanced_once = false
+        if bts_runtime.ext_valid(valid_symbols, TOK_ESCAPE_INTERPOLATION)
+            && s.delimiters.len() > 0u64
+            && (lexer.lookahead() == '{' || lexer.lookahead() == '}')
+            && !error_recovery_mode
+        {
+            let delim = s.delimiters[s.delimiters.len() - 1u64]
+            if delim_is_format(delim) {
+                lexer.mark_end()
+                let is_left_brace = lexer.lookahead() == '{'
+                lexer.advance(src, false)
+                advanced_once = true
+                if (lexer.lookahead() == '{' && is_left_brace)
+                    || (lexer.lookahead() == '}' && !is_left_brace)
+                {
+                    lexer.advance(src, false)
+                    lexer.mark_end()
+                    lexer.set_result_symbol(TOK_ESCAPE_INTERPOLATION)
+                    return true
+                }
+                return false
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_STRING_CONTENT)
+            && s.delimiters.len() > 0u64
+            && !error_recovery_mode
+        {
+            let delim = s.delimiters[s.delimiters.len() - 1u64]
+            let end_char = delim_end_char(delim)
+            let has_content = advanced_once
+            while lexer.lookahead() != 0u32 {
+                if (advanced_once || lexer.lookahead() == '{' || lexer.lookahead() == '}')
+                    && delim_is_format(delim)
+                {
+                    lexer.mark_end()
+                    lexer.set_result_symbol(TOK_STRING_CONTENT)
+                    return has_content
+                }
+                if lexer.lookahead() == '\\' {
+                    if delim_is_raw(delim) {
+                        lexer.advance(src, false)
+                        if lexer.lookahead() == end_char || lexer.lookahead() == '\\' {
+                            lexer.advance(src, false)
+                        }
+                        if lexer.lookahead() == '\r' {
+                            lexer.advance(src, false)
+                            if lexer.lookahead() == '\n' {
+                                lexer.advance(src, false)
+                            }
+                        } else if lexer.lookahead() == '\n' {
+                            lexer.advance(src, false)
+                        }
+                        continue
+                    }
+                    if delim_is_bytes(delim) {
+                        lexer.mark_end()
+                        lexer.advance(src, false)
+                        let la = lexer.lookahead()
+                        if la == 'N' || la == 'u' || la == 'U' {
+                            lexer.advance(src, false)
+                        } else {
+                            lexer.set_result_symbol(TOK_STRING_CONTENT)
+                            return has_content
+                        }
+                    } else {
+                        lexer.mark_end()
+                        lexer.set_result_symbol(TOK_STRING_CONTENT)
+                        return has_content
+                    }
+                } else if lexer.lookahead() == end_char {
+                    if delim_is_triple(delim) {
+                        lexer.mark_end()
+                        lexer.advance(src, false)
+                        if lexer.lookahead() == end_char {
+                            lexer.advance(src, false)
+                            if lexer.lookahead() == end_char {
+                                if has_content {
+                                    lexer.set_result_symbol(TOK_STRING_CONTENT)
+                                } else {
+                                    lexer.advance(src, false)
+                                    lexer.mark_end()
+                                    s.delimiters.truncate(s.delimiters.len() - 1u64)
+                                    lexer.set_result_symbol(TOK_STRING_END)
+                                    s.inside_interpolated_string = false
+                                }
+                                return true
+                            }
+                            lexer.mark_end()
+                            lexer.set_result_symbol(TOK_STRING_CONTENT)
+                            return true
+                        }
+                        lexer.mark_end()
+                        lexer.set_result_symbol(TOK_STRING_CONTENT)
+                        return true
+                    }
+                    if has_content {
+                        lexer.set_result_symbol(TOK_STRING_CONTENT)
+                    } else {
+                        lexer.advance(src, false)
+                        s.delimiters.truncate(s.delimiters.len() - 1u64)
+                        lexer.set_result_symbol(TOK_STRING_END)
+                        s.inside_interpolated_string = false
+                    }
+                    lexer.mark_end()
+                    return true
+                } else if lexer.lookahead() == '\n' && has_content && !delim_is_triple(delim) {
+                    return false
+                }
+                lexer.advance(src, false)
+                has_content = true
+            }
+        }
+
+        lexer.mark_end()
+
+        let found_end_of_line = false
+        let indent_length: u16 = 0u16
+        let first_comment_indent_length: i32 = -1
+        while true {
+            let la = lexer.lookahead()
+            if la == '\n' {
+                found_end_of_line = true
+                indent_length = 0u16
+                lexer.advance(src, true)
+            } else if la == ' ' {
+                indent_length = indent_length.saturating_add(1u16)
+                lexer.advance(src, true)
+            } else if la == '\r' || la == 12u32 {
+                indent_length = 0u16
+                lexer.advance(src, true)
+            } else if la == '\t' {
+                indent_length = indent_length.saturating_add(8u16)
+                lexer.advance(src, true)
+            } else if la == '#'
+                && (bts_runtime.ext_valid(valid_symbols, TOK_INDENT)
+                    || bts_runtime.ext_valid(valid_symbols, TOK_DEDENT)
+                    || bts_runtime.ext_valid(valid_symbols, TOK_NEWLINE)
+                    || bts_runtime.ext_valid(valid_symbols, TOK_EXCEPT))
+            {
+                if !found_end_of_line {
+                    return false
+                }
+                if first_comment_indent_length == -1 {
+                    first_comment_indent_length = indent_length.to_i32()
+                }
+                while lexer.lookahead() != 0u32 && lexer.lookahead() != '\n' {
+                    lexer.advance(src, true)
+                }
+                lexer.advance(src, true)
+                indent_length = 0u16
+            } else if la == '\\' {
+                lexer.advance(src, true)
+                if lexer.lookahead() == '\r' {
+                    lexer.advance(src, true)
+                }
+                if lexer.lookahead() == '\n' || lexer.eof() {
+                    lexer.advance(src, true)
+                } else {
+                    return false
+                }
+            } else if lexer.eof() {
+                indent_length = 0u16
+                found_end_of_line = true
+                break
+            } else {
+                break
+            }
+        }
+
+        if found_end_of_line {
+            if s.indents.len() > 0u64 {
+                let current_indent_length = s.indents[s.indents.len() - 1u64]
+
+                if bts_runtime.ext_valid(valid_symbols, TOK_INDENT)
+                    && indent_length > current_indent_length
+                {
+                    s.indents.push(indent_length)
+                    lexer.set_result_symbol(TOK_INDENT)
+                    return true
+                }
+
+                let next_tok_is_string_start =
+                    lexer.lookahead() == '"' || lexer.lookahead() == '\'' || lexer.lookahead() == '`'
+
+                if (bts_runtime.ext_valid(valid_symbols, TOK_DEDENT)
+                    || (!bts_runtime.ext_valid(valid_symbols, TOK_NEWLINE)
+                        && !(bts_runtime.ext_valid(valid_symbols, TOK_STRING_START)
+                            && next_tok_is_string_start)
+                        && !within_brackets))
+                    && indent_length < current_indent_length
+                    && !s.inside_interpolated_string
+                    && first_comment_indent_length < current_indent_length.to_i32()
+                {
+                    s.indents.truncate(s.indents.len() - 1u64)
+                    lexer.set_result_symbol(TOK_DEDENT)
+                    return true
+                }
+            }
+
+            if bts_runtime.ext_valid(valid_symbols, TOK_NEWLINE) && !error_recovery_mode {
+                lexer.set_result_symbol(TOK_NEWLINE)
+                return true
+            }
+        }
+
+        if first_comment_indent_length == -1 && bts_runtime.ext_valid(valid_symbols, TOK_STRING_START) {
+            let delimiter: u8 = 0u8
+            let has_flags = false
+            while lexer.lookahead() != 0u32 {
+                let la = lexer.lookahead()
+                if la == 'f' || la == 'F' || la == 't' || la == 'T' {
+                    delimiter = delimiter | FLAG_FORMAT
+                } else if la == 'r' || la == 'R' {
+                    delimiter = delimiter | FLAG_RAW
+                } else if la == 'b' || la == 'B' {
+                    delimiter = delimiter | FLAG_BYTES
+                } else if la != 'u' && la != 'U' {
+                    break
+                }
+                has_flags = true
+                lexer.advance(src, false)
+            }
+
+            if lexer.lookahead() == '`' {
+                delimiter = delimiter | FLAG_BACK_QUOTE
+                lexer.advance(src, false)
+                lexer.mark_end()
+            } else if lexer.lookahead() == '\'' {
+                delimiter = delimiter | FLAG_SINGLE_QUOTE
+                lexer.advance(src, false)
+                lexer.mark_end()
+                if lexer.lookahead() == '\'' {
+                    lexer.advance(src, false)
+                    if lexer.lookahead() == '\'' {
+                        lexer.advance(src, false)
+                        lexer.mark_end()
+                        delimiter = delimiter | FLAG_TRIPLE
+                    }
+                }
+            } else if lexer.lookahead() == '"' {
+                delimiter = delimiter | FLAG_DOUBLE_QUOTE
+                lexer.advance(src, false)
+                lexer.mark_end()
+                if lexer.lookahead() == '"' {
+                    lexer.advance(src, false)
+                    if lexer.lookahead() == '"' {
+                        lexer.advance(src, false)
+                        lexer.mark_end()
+                        delimiter = delimiter | FLAG_TRIPLE
+                    }
+                }
+            }
+
+            if delim_end_char(delimiter) != 0u32 {
+                s.delimiters.push(delimiter)
+                lexer.set_result_symbol(TOK_STRING_START)
+                s.inside_interpolated_string = delim_is_format(delimiter)
+                return true
+            }
+            if has_flags {
+                return false
+            }
+        }
+
+        false
+    }
+}

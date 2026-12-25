@@ -1,0 +1,148 @@
+/// Parity, incremental-edit, highlight, and fold tests for Python (`REQ-21`).
+namespace bts_lang_python
+
+priv fn python_tree_sexp(tree: bts_runtime.Tree, lang: bts_runtime.Language) -> str {
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let .Ok(s) = try out.to_str() else { return "" }
+    s
+}
+
+priv fn python_root_sexp(tree: bts_runtime.Tree, root: u32, lang: bts_runtime.Language) -> str {
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp_root(tree, root, lang, mut out)
+    let .Ok(s) = try out.to_str() else { return "" }
+    s
+}
+
+priv fn python_has_token(lines: Vec<bts_core.LineHighlights>, want: bts_core.HighlightToken) -> bool {
+    for lh in lines {
+        for sp in lh.spans {
+            if sp.token == want {
+                return true
+            }
+        }
+    }
+    false
+}
+
+test "python golden S-expression parity matches upstream libtree-sitter byte-for-byte" {
+    let b = bundle()
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    // Case 1: 01_indent_class.py
+    let src_0: str = "from typing import List\n\n@dataclass\nclass Counter:\n    \"\"\"Track counts cleanly.\"\"\"\n\n    def __init__(self, start: int = 0) -> None:\n        self.value = start\n\n    def bump(self, items: List[int]) -> int:\n        for item in items:\n            # nested comment inside block\n            if item > 0:\n                self.value += item\n            else:\n                self.value -= 1\n        return self.value\n"
+    let want_0: str = "(module (import_from_statement module_name: (dotted_name (identifier)) name: (dotted_name (identifier))) (decorated_definition (decorator (identifier)) definition: (class_definition name: (identifier) body: (block (expression_statement (string (string_start) (string_content) (string_end))) (function_definition name: (identifier) parameters: (parameters (identifier) (typed_default_parameter name: (identifier) type: (type (identifier)) value: (integer))) return_type: (type (none)) body: (block (expression_statement (assignment left: (attribute object: (identifier) attribute: (identifier)) right: (identifier))))) (function_definition name: (identifier) parameters: (parameters (identifier) (typed_parameter (identifier) type: (type (generic_type (identifier) (type_parameter (type (identifier))))))) return_type: (type (identifier)) body: (block (for_statement left: (identifier) right: (identifier) (comment) body: (block (if_statement condition: (comparison_operator (identifier) (integer)) consequence: (block (expression_statement (augmented_assignment left: (attribute object: (identifier) attribute: (identifier)) right: (identifier)))) alternative: (else_clause body: (block (expression_statement (augmented_assignment left: (attribute object: (identifier) attribute: (identifier)) right: (integer)))))))) (return_statement (attribute object: (identifier) attribute: (identifier)))))))))"
+    let tree_0 = b.parse_fresh(mut p, lang, src_0)
+    let got_0 = python_tree_sexp(tree_0, lang)
+    assert got_0 == want_0
+    // Case 2: 02_strings_match.py
+    let src_1: str = "def format_msg(name: str, count: int) -> str:\n    fstr = f\"Hello {name} {{escaped}} #{count}\"\n    rstr = r\"raw\\n\\\"quote\\\"\"\n    bstr = b\"bytes\\u1234\\n\"\n    triple = \"\"\"line 1\nline 2 with \"\" quotes\"\"\"\n    match count:\n        case 0:\n            return rstr\n        case _:\n            return fstr + triple + str(len(bstr))\n"
+    let want_1: str = "(module (function_definition name: (identifier) parameters: (parameters (typed_parameter (identifier) type: (type (identifier))) (typed_parameter (identifier) type: (type (identifier)))) return_type: (type (identifier)) body: (block (expression_statement (assignment left: (identifier) right: (string (string_start) (string_content) (interpolation expression: (identifier)) (string_content (escape_interpolation) (escape_interpolation)) (interpolation expression: (identifier)) (string_end)))) (expression_statement (assignment left: (identifier) right: (string (string_start) (string_content) (string_end)))) (expression_statement (assignment left: (identifier) right: (string (string_start) (string_content (escape_sequence)) (string_end)))) (expression_statement (assignment left: (identifier) right: (string (string_start) (string_content) (string_end)))) (match_statement subject: (identifier) body: (block alternative: (case_clause (case_pattern (integer)) consequence: (block (return_statement (identifier)))) alternative: (case_clause (case_pattern) consequence: (block (return_statement (binary_operator left: (binary_operator left: (identifier) right: (identifier)) right: (call function: (identifier) arguments: (argument_list (call function: (identifier) arguments: (argument_list (identifier))))))))))))))"
+    let tree_1 = b.parse_fresh(mut p, lang, src_1)
+    let got_1 = python_tree_sexp(tree_1, lang)
+    assert got_1 == want_1
+    // Case 3: 03_edit_before.py
+    let src_2: str = "def compute(n):\n    if n > 0:\n        return n + 1\n    return 0\n"
+    let want_2: str = "(module (function_definition name: (identifier) parameters: (parameters (identifier)) body: (block (if_statement condition: (comparison_operator (identifier) (integer)) consequence: (block (return_statement (binary_operator left: (identifier) right: (integer))))) (return_statement (integer)))))"
+    let tree_2 = b.parse_fresh(mut p, lang, src_2)
+    let got_2 = python_tree_sexp(tree_2, lang)
+    assert got_2 == want_2
+    // Case 4: 04_edit_after.py
+    let src_3: str = "def compute(n):\n    if n > 0:\n        total = n * 2\n        return total + 1\n    return 0\n"
+    let want_3: str = "(module (function_definition name: (identifier) parameters: (parameters (identifier)) body: (block (if_statement condition: (comparison_operator (identifier) (integer)) consequence: (block (expression_statement (assignment left: (identifier) right: (binary_operator left: (identifier) right: (integer)))) (return_statement (binary_operator left: (identifier) right: (integer))))) (return_statement (integer)))))"
+    let tree_3 = b.parse_fresh(mut p, lang, src_3)
+    let got_3 = python_tree_sexp(tree_3, lang)
+    assert got_3 == want_3
+}
+
+test "python incremental edit parity matches fresh parse and upstream golden" {
+    let b = bundle()
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let before_src: str = "def compute(n):\n    if n > 0:\n        return n + 1\n    return 0\n"
+    let after_src: str = "def compute(n):\n    if n > 0:\n        total = n * 2\n        return total + 1\n    return 0\n"
+    let want_after: str = "(module (function_definition name: (identifier) parameters: (parameters (identifier)) body: (block (if_statement condition: (comparison_operator (identifier) (integer)) consequence: (block (expression_statement (assignment left: (identifier) right: (binary_operator left: (identifier) right: (integer)))) (return_statement (binary_operator left: (identifier) right: (integer))))) (return_statement (integer)))))"
+    let tree = b.parse_fresh(mut p, lang, before_src)
+    let rt_edit = bts_runtime.InputEdit {
+        start_byte: 38u32,
+        old_end_byte: 46u32,
+        new_end_byte: 72u32,
+        start_point: bts_runtime.Point { row: 2u32, col: 8u32 },
+        old_end_point: bts_runtime.Point { row: 2u32, col: 16u32 },
+        new_end_point: bts_runtime.Point { row: 3u32, col: 20u32 },
+    }
+    let edited_root = bts_runtime.parser_apply_edit(mut p, mut tree, rt_edit)
+    let new_root = b.parse_incremental_from(mut p, mut tree, lang, after_src, edited_root)
+    let got_persistent = python_root_sexp(tree, new_root, lang)
+    assert got_persistent == want_after
+
+    let tree2 = b.parse_fresh(mut p, lang, before_src)
+    let edited_root2 = bts_runtime.parser_apply_edit(mut p, mut tree2, rt_edit)
+    b.parse_incremental(mut p, mut tree2, lang, after_src, edited_root2, after_src.len() + 64u64)
+    let got_inplace = python_tree_sexp(tree2, lang)
+    assert got_inplace == want_after
+}
+
+test "python scanner GLR serialize deserialize round-trip is deterministic" {
+    let sc = Scanner.new()
+    // Push indent 4 via NEWLINE+INDENT scan
+    let valid_indent: [u8; 12] = [0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let src1: [u8] = "\n    x = 1\n"
+    let lex1 = bts_runtime.ext_lexer_start(src1, 0u32)
+    assert bts_runtime.ExternalScanner.scan(mut sc, valid_indent, mut lex1, src1)
+    assert lex1.result_symbol == 1u16
+
+    // Push nested indent 8
+    let src2: [u8] = "\n        y = 2\n"
+    let lex2 = bts_runtime.ext_lexer_start(src2, 0u32)
+    assert bts_runtime.ExternalScanner.scan(mut sc, valid_indent, mut lex2, src2)
+    assert lex2.result_symbol == 1u16
+
+    // Push f-string triple quote delimiter
+    let valid_str: [u8; 12] = [0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let src3: [u8] = "f\"\"\"hi\"\"\""
+    let lex3 = bts_runtime.ext_lexer_start(src3, 0u32)
+    assert bts_runtime.ExternalScanner.scan(mut sc, valid_str, mut lex3, src3)
+    assert lex3.result_symbol == 3u16
+
+    let buf1 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc, mut buf1)
+    assert buf1.len() == 7u64 && buf1.len() <= 65535u64
+
+    let sc2 = Scanner.new()
+    bts_runtime.ExternalScanner.deserialize(mut sc2, buf1)
+    let buf2 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc2, mut buf2)
+    assert buf1.len() == buf2.len()
+    for i in 0u64..buf1.len() {
+        assert buf1[i] == buf2[i]
+    }
+}
+
+test "python highlights and folds compile and produce accurate spans and nested folds" {
+    let reg = bts_core.LanguageRegistry.new()
+    register(mut reg)
+    assert reg.has_bundle("python")
+    let hl = reg.highlighter_for("python")?
+    assert hl.kind() == .TreeSitter
+    let src: str = "from typing import List\n\n@dataclass\nclass Counter:\n    \"\"\"Track counts cleanly.\"\"\"\n\n    def __init__(self, start: int = 0) -> None:\n        self.value = start\n\n    def bump(self, items: List[int]) -> int:\n        for item in items:\n            # nested comment inside block\n            if item > 0:\n                self.value += item\n            else:\n                self.value -= 1\n        return self.value\n"
+    let out = Vec.new<bts_core.LineHighlights>()
+    assert hl.highlight_range(src, 0u32, 64u32, 0u32, mut out)
+    assert out.len() > 0u64
+    assert python_has_token(out, .Keyword)
+    assert python_has_token(out, .Comment)
+    assert python_has_token(out, .String)
+    assert python_has_token(out, .Title)
+
+    let b = bundle()
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let fold_src: str = "from typing import List\n\n@dataclass\nclass Counter:\n    \"\"\"Track counts cleanly.\"\"\"\n\n    def __init__(self, start: int = 0) -> None:\n        self.value = start\n\n    def bump(self, items: List[int]) -> int:\n        for item in items:\n            # nested comment inside block\n            if item > 0:\n                self.value += item\n            else:\n                self.value -= 1\n        return self.value\n"
+    let ftree = b.parse_fresh(mut p, lang, fold_src)
+    let folds = bts_core.extract_folds(b, lang, ftree, fold_src)?
+    assert folds.len() >= 4u64
+    for r in folds {
+        assert r.start_line < r.end_line
+    }
+}

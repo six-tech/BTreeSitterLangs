@@ -1,0 +1,8 @@
+/// Bundled MIT `highlights.scm` and `folds.scm` queries for Diff (tree-sitter-grammars/tree-sitter-diff @ v0.2.0 (ada384ac)).
+namespace bts_lang_diff
+
+/// Bundled Tree-sitter highlight query for Diff.
+pub const HIGHLIGHTS_SCM: str = "(comment) @comment @spell\n\n[\n  (addition)\n  (new_file)\n] @diff.plus\n\n[\n  (deletion)\n  (old_file)\n] @diff.minus\n\n(change) @diff.delta\n\n(commit) @constant\n\n(location) @attribute\n\n(command\n  \"diff\" @function\n  (argument) @variable.parameter)\n\n(filename) @string.special.path\n\n(special) @string.special\n\n\"\\\\\" @punctuation.special\n\n(mode) @number\n\n([\n  \"..\"\n  \"+\"\n  \"++\"\n  \"+++\"\n  \"++++\"\n  \">\"\n  \"-\"\n  \"--\"\n  \"---\"\n  \"----\"\n  \"<\"\n  \"!\"\n] @punctuation.special\n  (#set! priority 95))\n\n[\n  (binary_change)\n  (similarity)\n  (dissimilarity)\n  (file_change)\n] @label\n\n(index\n  \"index\" @keyword)\n\n(similarity\n  (score) @number\n  \"%\" @number)\n\n(dissimilarity\n  (score) @number\n  \"%\" @number)\n\n(binary_patch\n  [\n    \"GIT\"\n    \"binary\"\n    \"patch\"\n  ] @label)\n\n(binary_hunk\n  [\n    \"literal\"\n    \"delta\"\n  ] @keyword\n  (size) @number)\n\nforward: (binary_hunk\n  (payload) @diff.plus)\n\nreverse: (binary_hunk\n  (payload) @diff.minus)\n"
+
+/// Bundled MIT code-folding query for Diff.
+pub const FOLDS_SCM: str = "; MIT folds.scm for Diff\n[\n  (block)\n  (hunk)\n  (binary_hunk)\n] @fold\n"

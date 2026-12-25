@@ -1,0 +1,174 @@
+/// Pure-Blood `ExternalScanner` for SQL (`DerekStride/tree-sitter-sql` `gh-pages` @ `v0.3.13`, ABI 15, stateful).
+namespace bts_lang_sql
+
+priv const TOK_DOLLAR_QUOTED_STRING_START_TAG: u16 = 0u16
+priv const TOK_DOLLAR_QUOTED_STRING_END_TAG: u16 = 1u16
+priv const TOK_DOLLAR_QUOTED_STRING: u16 = 2u16
+priv const SQL_MAX_SERIALIZE_LEN: u64 = 1024u64
+
+/// Stateful external scanner for SQL PostgreSQL-style dollar-quoted string tags (`caps: []`).
+pub struct Scanner {
+    priv has_start_tag: bool
+    priv start_tag: Vec<u8>
+}
+
+/// Construct a fresh SQL external scanner.
+pub fn Scanner.new() -> Scanner {
+    Scanner {
+        has_start_tag: false,
+        start_tag: Vec.new<u8>(),
+    }
+}
+
+priv fn sql_is_wspace(cp: u32) -> bool {
+    cp == ' '
+        || cp == '\t'
+        || cp == '\n'
+        || cp == '\r'
+        || cp == 11u32
+        || cp == 12u32
+        || cp == 0x85u32
+        || cp == 0xA0u32
+        || cp == 0x1680u32
+        || (cp >= 0x2000u32 && cp <= 0x200Au32)
+        || cp == 0x2028u32
+        || cp == 0x2029u32
+        || cp == 0x202Fu32
+        || cp == 0x205Fu32
+        || cp == 0x3000u32
+}
+
+priv fn sql_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0u64..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn scan_dollar_string_tag(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> Option<Vec<u8>> {
+    if lexer.eof() || lexer.lookahead() != '$' {
+        return .None
+    }
+    let tag = Vec.with_capacity<u8>(16u64)
+    tag.push('$')
+    lexer.advance(src, false)
+
+    while !lexer.eof() && lexer.lookahead() != '$' && !sql_is_wspace(lexer.lookahead()) {
+        tag.push((lexer.lookahead() & 0xFFu32).to_u8())
+        lexer.advance(src, false)
+    }
+
+    if !lexer.eof() && lexer.lookahead() == '$' {
+        tag.push('$')
+        lexer.advance(src, false)
+        return .Some(move tag)
+    }
+    .None
+}
+
+impl bts_runtime.ExternalScanner for Scanner {
+    fn reset(mut s: Scanner) {
+        s.has_start_tag = false
+        s.start_tag.clear()
+    }
+
+    fn serialize(s: Scanner, mut buf: Vec<u8>) {
+        buf.clear()
+        if !s.has_start_tag {
+            return
+        }
+        let tag_len = s.start_tag.len() + 1u64
+        if tag_len >= SQL_MAX_SERIALIZE_LEN {
+            return
+        }
+        buf.push_bytes(s.start_tag)
+        buf.push(0u8)
+    }
+
+    fn deserialize(mut s: Scanner, bytes: [u8]) {
+        s.has_start_tag = false
+        s.start_tag.clear()
+        if bytes.len() > 1u64 {
+            let end = bytes.len()
+            for i in 0u64..bytes.len() {
+                if bytes[i] == 0u8 {
+                    end = i
+                    break
+                }
+            }
+            if end > 0u64 {
+                s.start_tag.push_bytes(bytes[0u64..end])
+                s.has_start_tag = true
+            }
+        }
+    }
+
+    fn scan(
+        mut s: Scanner,
+        valid_symbols: [u8],
+        mut lexer: bts_runtime.ExtLexer,
+        src: [u8],
+    ) -> bool {
+        if bts_runtime.ext_valid(valid_symbols, TOK_DOLLAR_QUOTED_STRING_START_TAG) && !s.has_start_tag {
+            while !lexer.eof() && sql_is_wspace(lexer.lookahead()) {
+                lexer.advance(src, true)
+            }
+            let .Some(tag) = scan_dollar_string_tag(mut lexer, src) else {
+                return false
+            }
+            s.start_tag = move tag
+            s.has_start_tag = true
+            lexer.set_result_symbol(TOK_DOLLAR_QUOTED_STRING_START_TAG)
+            return true
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_DOLLAR_QUOTED_STRING_END_TAG) && s.has_start_tag {
+            while !lexer.eof() && sql_is_wspace(lexer.lookahead()) {
+                lexer.advance(src, true)
+            }
+            if scan_dollar_string_tag(mut lexer, src) is .Some(end_tag) {
+                if sql_bytes_eq(end_tag, s.start_tag) {
+                    s.start_tag.clear()
+                    s.has_start_tag = false
+                    lexer.set_result_symbol(TOK_DOLLAR_QUOTED_STRING_END_TAG)
+                    return true
+                }
+            }
+            return false
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_DOLLAR_QUOTED_STRING) {
+            lexer.mark_end()
+            while !lexer.eof() && sql_is_wspace(lexer.lookahead()) {
+                lexer.advance(src, true)
+            }
+            let .Some(start_tag) = scan_dollar_string_tag(mut lexer, src) else {
+                return false
+            }
+            if s.has_start_tag && sql_bytes_eq(s.start_tag, start_tag) {
+                return false
+            }
+            while true {
+                if lexer.eof() {
+                    return false
+                }
+                if scan_dollar_string_tag(mut lexer, src) is .Some(end_tag) {
+                    if sql_bytes_eq(end_tag, start_tag) {
+                        lexer.mark_end()
+                        lexer.set_result_symbol(TOK_DOLLAR_QUOTED_STRING)
+                        return true
+                    }
+                } else {
+                    lexer.advance(src, false)
+                }
+            }
+        }
+
+        false
+    }
+}

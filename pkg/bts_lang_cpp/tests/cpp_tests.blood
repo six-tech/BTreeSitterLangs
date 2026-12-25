@@ -1,0 +1,143 @@
+/// Parity, incremental-edit, highlight, and fold tests for C++ (`REQ-21`).
+namespace bts_lang_cpp
+
+priv fn cpp_tree_sexp(tree: bts_runtime.Tree, lang: bts_runtime.Language) -> str {
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let .Ok(s) = try out.to_str() else { return "" }
+    s
+}
+
+priv fn cpp_root_sexp(tree: bts_runtime.Tree, root: u32, lang: bts_runtime.Language) -> str {
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp_root(tree, root, lang, mut out)
+    let .Ok(s) = try out.to_str() else { return "" }
+    s
+}
+
+priv fn cpp_has_token(lines: Vec<bts_core.LineHighlights>, want: bts_core.HighlightToken) -> bool {
+    for lh in lines {
+        for sp in lh.spans {
+            if sp.token == want {
+                return true
+            }
+        }
+    }
+    false
+}
+
+test "cpp golden S-expression parity matches upstream libtree-sitter byte-for-byte" {
+    let b = bundle()
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    // Case 1: 01_class_template.cpp
+    let src_0: str = "#include <vector>\n\nnamespace demo {\n\ntemplate <typename T>\nclass Box {\npublic:\n    explicit Box(T value) : value_(value) {}\n    constexpr T get() const noexcept { return value_; }\nprivate:\n    T value_;\n};\n\nint run() {\n    Box<int> b(42);\n    auto fn = [&](int k) { return b.get() + k; };\n    return fn(1);\n}\n\n} // namespace demo\n"
+    let want_0: str = "(translation_unit (preproc_include path: (system_lib_string)) (namespace_definition name: (namespace_identifier) body: (declaration_list (template_declaration parameters: (template_parameter_list (type_parameter_declaration (type_identifier))) (class_specifier name: (type_identifier) body: (field_declaration_list (access_specifier) (function_definition (explicit_function_specifier) declarator: (function_declarator declarator: (identifier) parameters: (parameter_list (parameter_declaration type: (type_identifier) declarator: (identifier)))) (field_initializer_list (field_initializer (field_identifier) (argument_list (identifier)))) body: (compound_statement)) (function_definition (type_qualifier) type: (type_identifier) declarator: (function_declarator declarator: (field_identifier) parameters: (parameter_list) (type_qualifier) (noexcept)) body: (compound_statement (return_statement (identifier)))) (access_specifier) (field_declaration type: (type_identifier) declarator: (field_identifier))))) (function_definition type: (primitive_type) declarator: (function_declarator declarator: (identifier) parameters: (parameter_list)) body: (compound_statement (declaration type: (template_type name: (type_identifier) arguments: (template_argument_list (type_descriptor type: (primitive_type)))) declarator: (init_declarator declarator: (identifier) value: (argument_list (number_literal)))) (declaration type: (placeholder_type_specifier (auto)) declarator: (init_declarator declarator: (identifier) value: (lambda_expression captures: (lambda_capture_specifier (lambda_default_capture)) declarator: (abstract_function_declarator parameters: (parameter_list (parameter_declaration type: (primitive_type) declarator: (identifier)))) body: (compound_statement (return_statement (binary_expression left: (call_expression function: (field_expression argument: (identifier) field: (field_identifier)) arguments: (argument_list)) right: (identifier))))))) (return_statement (call_expression function: (identifier) arguments: (argument_list (number_literal)))))))) (comment))"
+    let tree_0 = b.parse_fresh(mut p, lang, src_0)
+    let got_0 = cpp_tree_sexp(tree_0, lang)
+    assert got_0 == want_0
+    // Case 2: 02_raw_strings.cpp
+    let src_1: str = "const char* a = R\"(simple raw \\n string)\";\nconst char* b = R\"delim(contains ) and \" and )other\" inside)delim\";\nconst char* c = R\"tag(\nmultiline\n)tag\";\n\nint safe_div(int x, int y) {\n    try {\n        if (y == 0) throw 1;\n        return x / y;\n    } catch (int err) {\n        return err;\n    }\n}\n"
+    let want_1: str = "(translation_unit (declaration (type_qualifier) type: (primitive_type) declarator: (init_declarator declarator: (pointer_declarator declarator: (identifier)) value: (raw_string_literal (raw_string_content)))) (declaration (type_qualifier) type: (primitive_type) declarator: (init_declarator declarator: (pointer_declarator declarator: (identifier)) value: (raw_string_literal delimiter: (raw_string_delimiter) (raw_string_content) (raw_string_delimiter)))) (declaration (type_qualifier) type: (primitive_type) declarator: (init_declarator declarator: (pointer_declarator declarator: (identifier)) value: (raw_string_literal delimiter: (raw_string_delimiter) (raw_string_content) (raw_string_delimiter)))) (function_definition type: (primitive_type) declarator: (function_declarator declarator: (identifier) parameters: (parameter_list (parameter_declaration type: (primitive_type) declarator: (identifier)) (parameter_declaration type: (primitive_type) declarator: (identifier)))) body: (compound_statement (try_statement body: (compound_statement (if_statement condition: (condition_clause value: (binary_expression left: (identifier) right: (number_literal))) consequence: (throw_statement (number_literal))) (return_statement (binary_expression left: (identifier) right: (identifier)))) (catch_clause parameters: (parameter_list (parameter_declaration type: (primitive_type) declarator: (identifier))) body: (compound_statement (return_statement (identifier))))))))"
+    let tree_1 = b.parse_fresh(mut p, lang, src_1)
+    let got_1 = cpp_tree_sexp(tree_1, lang)
+    assert got_1 == want_1
+    // Case 3: 03_edit_before.cpp
+    let src_2: str = "const char* s = R\"tag(hello)tag\";\nint f(int x) {\n    return x + 1;\n}\n"
+    let want_2: str = "(translation_unit (declaration (type_qualifier) type: (primitive_type) declarator: (init_declarator declarator: (pointer_declarator declarator: (identifier)) value: (raw_string_literal delimiter: (raw_string_delimiter) (raw_string_content) (raw_string_delimiter)))) (function_definition type: (primitive_type) declarator: (function_declarator declarator: (identifier) parameters: (parameter_list (parameter_declaration type: (primitive_type) declarator: (identifier)))) body: (compound_statement (return_statement (binary_expression left: (identifier) right: (number_literal))))))"
+    let tree_2 = b.parse_fresh(mut p, lang, src_2)
+    let got_2 = cpp_tree_sexp(tree_2, lang)
+    assert got_2 == want_2
+    // Case 4: 04_edit_after.cpp
+    let src_3: str = "const char* s = R\"tag(hello world)tag\";\nint f(int x) {\n    return x + 2;\n}\n"
+    let want_3: str = "(translation_unit (declaration (type_qualifier) type: (primitive_type) declarator: (init_declarator declarator: (pointer_declarator declarator: (identifier)) value: (raw_string_literal delimiter: (raw_string_delimiter) (raw_string_content) (raw_string_delimiter)))) (function_definition type: (primitive_type) declarator: (function_declarator declarator: (identifier) parameters: (parameter_list (parameter_declaration type: (primitive_type) declarator: (identifier)))) body: (compound_statement (return_statement (binary_expression left: (identifier) right: (number_literal))))))"
+    let tree_3 = b.parse_fresh(mut p, lang, src_3)
+    let got_3 = cpp_tree_sexp(tree_3, lang)
+    assert got_3 == want_3
+}
+
+test "cpp incremental edit parity matches fresh parse and upstream golden" {
+    let b = bundle()
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let before_src: str = "const char* s = R\"tag(hello)tag\";\nint f(int x) {\n    return x + 1;\n}\n"
+    let after_src: str = "const char* s = R\"tag(hello world)tag\";\nint f(int x) {\n    return x + 2;\n}\n"
+    let want_after: str = "(translation_unit (declaration (type_qualifier) type: (primitive_type) declarator: (init_declarator declarator: (pointer_declarator declarator: (identifier)) value: (raw_string_literal delimiter: (raw_string_delimiter) (raw_string_content) (raw_string_delimiter)))) (function_definition type: (primitive_type) declarator: (function_declarator declarator: (identifier) parameters: (parameter_list (parameter_declaration type: (primitive_type) declarator: (identifier)))) body: (compound_statement (return_statement (binary_expression left: (identifier) right: (number_literal))))))"
+    let tree = b.parse_fresh(mut p, lang, before_src)
+    let rt_edit = bts_runtime.InputEdit {
+        start_byte: 27u32,
+        old_end_byte: 65u32,
+        new_end_byte: 71u32,
+        start_point: bts_runtime.Point { row: 0u32, col: 27u32 },
+        old_end_point: bts_runtime.Point { row: 2u32, col: 16u32 },
+        new_end_point: bts_runtime.Point { row: 2u32, col: 16u32 },
+    }
+    let edited_root = bts_runtime.parser_apply_edit(mut p, mut tree, rt_edit)
+    let new_root = b.parse_incremental_from(mut p, mut tree, lang, after_src, edited_root)
+    let got_persistent = cpp_root_sexp(tree, new_root, lang)
+    assert got_persistent == want_after
+
+    let tree2 = b.parse_fresh(mut p, lang, before_src)
+    let edited_root2 = bts_runtime.parser_apply_edit(mut p, mut tree2, rt_edit)
+    b.parse_incremental(mut p, mut tree2, lang, after_src, edited_root2, after_src.len() + 64u64)
+    let got_inplace = cpp_tree_sexp(tree2, lang)
+    assert got_inplace == want_after
+}
+
+test "cpp scanner GLR serialize deserialize round-trip is deterministic" {
+    let sc = Scanner.new()
+    let valid_delim: [u8; 2] = [1u8, 0u8]
+    let src: [u8] = "delim(abc)delim\""
+    let lex = bts_runtime.ext_lexer_start(src, 0u32)
+    assert bts_runtime.ExternalScanner.scan(mut sc, valid_delim, mut lex, src)
+    assert lex.result_symbol == 0u16
+
+    let buf1 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc, mut buf1)
+    assert buf1.len() == 20u64 && buf1.len() <= 65535u64
+
+    let sc2 = Scanner.new()
+    bts_runtime.ExternalScanner.deserialize(mut sc2, buf1)
+    let buf2 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc2, mut buf2)
+    assert buf1.len() == buf2.len()
+    for i in 0u64..buf1.len() {
+        assert buf1[i] == buf2[i]
+    }
+
+    // Restored scanner must scan closing delimiter `delim` and clear state.
+    let close_lex = bts_runtime.ext_lexer_start(src, 10u32)
+    assert bts_runtime.ExternalScanner.scan(mut sc2, valid_delim, mut close_lex, src)
+    assert close_lex.result_symbol == 0u16
+
+    let buf3 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc2, mut buf3)
+    assert buf3.len() == 0u64
+}
+
+test "cpp highlights and folds compile and produce accurate spans and nested folds" {
+    let reg = bts_core.LanguageRegistry.new()
+    register(mut reg)
+    assert reg.has_bundle("cpp")
+    let hl = reg.highlighter_for("cpp")?
+    assert hl.kind() == .TreeSitter
+    let src: str = "#include <vector>\n\nnamespace demo {\n\ntemplate <typename T>\nclass Box {\npublic:\n    explicit Box(T value) : value_(value) {}\n    constexpr T get() const noexcept { return value_; }\nprivate:\n    T value_;\n};\n\nint run() {\n    Box<int> b(42);\n    auto fn = [&](int k) { return b.get() + k; };\n    return fn(1);\n}\n\n} // namespace demo\n"
+    let out = Vec.new<bts_core.LineHighlights>()
+    assert hl.highlight_range(src, 0u32, 64u32, 0u32, mut out)
+    assert out.len() > 0u64
+    assert cpp_has_token(out, .Keyword)
+    assert cpp_has_token(out, .Comment)
+    assert cpp_has_token(out, .Number)
+    assert cpp_has_token(out, .Built)
+
+    let b = bundle()
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let fold_src: str = "#include <vector>\n\nnamespace demo {\n\ntemplate <typename T>\nclass Box {\npublic:\n    explicit Box(T value) : value_(value) {}\n    constexpr T get() const noexcept { return value_; }\nprivate:\n    T value_;\n};\n\nint run() {\n    Box<int> b(42);\n    auto fn = [&](int k) { return b.get() + k; };\n    return fn(1);\n}\n\n} // namespace demo\n"
+    let ftree = b.parse_fresh(mut p, lang, fold_src)
+    let folds = bts_core.extract_folds(b, lang, ftree, fold_src)?
+    assert folds.len() >= 3u64
+    for r in folds {
+        assert r.start_line < r.end_line
+    }
+}

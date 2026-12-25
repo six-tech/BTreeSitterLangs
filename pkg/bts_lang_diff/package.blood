@@ -1,0 +1,11 @@
+/// Pure-Blood (`caps: []`) Tree-sitter Diff language grammar package.
+Package {
+    name: "bts_lang_diff"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "bts_runtime" }
+        Dep { name: "bts_core" }
+    ]
+}
