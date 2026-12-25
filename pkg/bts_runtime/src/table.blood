@@ -943,15 +943,10 @@ pub fn load_language(data: [u8]) -> Language fails { BadTable } {
     let main_lex = read_dfa(
         data, mut pos, h.lex_state_count, h.lex_ascii_run_count, h.lex_range_count, h.symbol_count,
     )?
-    for s in 0..st_count {
-        let lm = lex_modes[s].lex_state
-        if lm != LEX_NO_ACCEPT {
-            let acc = main_lex.states[lm.to_u64()].accept_symbol
-            if acc != LEX_NO_ACCEPT && acc != SYM_EOF {
-                fail BadTable { msg: "lex_mode start state accepts empty non-EOF token" }
-            }
-        }
-    }
+    // Note: Grammars such as Rust (`//` empty line comments) and Go (empty raw strings)
+    // legitimately accept a zero-width non-EOF token in a `lex_mode` start state;
+    // `read_dfa` already bounds-checks `accept_symbol < symbol_count` and `parser.blood`
+    // guards zero-width progress with `MAX_ZERO_WIDTH_STEPS`.
     let kw_lex = read_dfa(
         data, mut pos, h.kw_lex_state_count, h.kw_lex_ascii_run_count, h.kw_lex_range_count, h.symbol_count,
     )?

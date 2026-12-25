@@ -218,8 +218,8 @@ def verify_bstb_v2_wire(data: bytes, expected_name: str, expected_abi: int) -> d
             for lm, _em, _rws in lex_modes:
                 if lm != ex.LEX_NO_ACCEPT:
                     acc = states[lm][0]
-                    assert acc == ex.LEX_NO_ACCEPT or acc == ex.SYM_EOF, (
-                        f"lex_mode start state {lm} accepts non-EOF symbol {acc}"
+                    assert acc == ex.LEX_NO_ACCEPT or acc < symbol_count, (
+                        f"lex_mode start state {lm} accepts out-of-bounds symbol {acc}"
                     )
 
     verify_dfa(lex_state_count, lex_ascii_run_count, lex_range_count, check_modes=True)

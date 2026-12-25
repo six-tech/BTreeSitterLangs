@@ -648,9 +648,33 @@ def parse_dfa_function(
                 p += m.end()
             elif chunk.startswith("ADVANCE_MAP", p):
                 lp = chunk.find("(", p)
-                rp = chunk.find(")", lp)
-                if lp < 0 or rp < 0:
+                if lp < 0:
                     raise ValueError(f"Malformed ADVANCE_MAP in {fn_name} case {st_id}")
+                depth = 0
+                j = lp
+                while j < cn:
+                    ch = chunk[j]
+                    if ch == "'":
+                        j += 1
+                        while j < cn:
+                            if chunk[j] == "\\":
+                                j += 2
+                            elif chunk[j] == "'":
+                                j += 1
+                                break
+                            else:
+                                j += 1
+                        continue
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    j += 1
+                if depth != 0:
+                    raise ValueError(f"Malformed ADVANCE_MAP in {fn_name} case {st_id}")
+                rp = j
                 inner = chunk[lp + 1 : rp]
                 items = [t.strip() for t in re.findall(r"'(?:\\.|[^'\\])'|0[xX][0-9a-fA-F]+|\d+", inner)]
                 if len(items) % 2 != 0:
@@ -849,7 +873,7 @@ def parse_string_array(text: str, var_name: str, count: int, sym_map: dict[str, 
     if blk is None:
         return out
     body = blk[0]
-    for m in re.finditer(r"\[\s*([^\]]+)\s*\]\s*=\s*(NULL|(?:(?:\"[^\"]*(?:\\.[^\"]*)*\")\s*)+)", body):
+    for m in re.finditer(r"\[\s*([^\]]+)\s*\]\s*=\s*(NULL|(?:(?:\"(?:\\.|[^\"\\])*\")\s*)+)", body):
         idx = resolve_int_or_sym(m.group(1), sym_map)
         val_raw = m.group(2).strip()
         if val_raw == "NULL":
@@ -987,10 +1011,14 @@ def parse_primary_state_ids(text: str, state_count: int) -> list[int] | None:
         return None
     body = strip_c_comments(blk[0])
     out = [0] * state_count
-    for m in re.finditer(r"\[\s*(\d+)\s*\]\s*=\s*(\d+)", body):
-        idx = int(m.group(1), 10)
+    for m in re.finditer(
+        r"\[\s*(?:STATE\s*\(\s*(\d+)\s*\)|(\d+))\s*\]\s*=\s*(?:STATE\s*\(\s*(\d+)\s*\)|(\d+))",
+        body,
+    ):
+        idx = int(m.group(1) or m.group(2), 10)
+        val = int(m.group(3) or m.group(4), 10)
         if 0 <= idx < state_count:
-            out[idx] = int(m.group(2), 10)
+            out[idx] = val
     return out
 
 
@@ -1003,10 +1031,10 @@ def parse_lex_modes(text: str, state_count: int) -> list[tuple[int, int, int]]:
     i = 0
     n = len(body)
     while i < n:
-        m = re.search(r"\[\s*(\d+)\s*\]\s*=\s*\{", body[i:])
+        m = re.search(r"\[\s*(?:STATE\s*\(\s*(\d+)\s*\)|(\d+))\s*\]\s*=\s*\{", body[i:])
         if not m:
             break
-        idx = int(m.group(1), 10)
+        idx = int(m.group(1) or m.group(2), 10)
         open_b = i + m.end() - 1
         close_b = find_balanced_braces(body, open_b)
         entry = body[open_b + 1 : close_b]
@@ -1125,8 +1153,8 @@ def parse_large_table(
         return cells
     body = strip_c_comments(blk[0])
 
-    # Iterate `[state] = { ... }` rows efficiently
-    row_re = re.compile(r"\[\s*(\d+)\s*\]\s*=\s*\{")
+    # Iterate `[state] = { ... }` or `[STATE(state)] = { ... }` rows efficiently
+    row_re = re.compile(r"\[\s*(?:STATE\s*\(\s*(\d+)\s*\)|(\d+))\s*\]\s*=\s*\{")
     entry_re = re.compile(r"\[\s*([A-Za-z0-9_]+)\s*\]\s*=\s*(ACTIONS|STATE)\s*\(\s*(\d+)\s*\)")
 
     i = 0
@@ -1135,7 +1163,7 @@ def parse_large_table(
         m = row_re.search(body, i)
         if not m:
             break
-        st = int(m.group(1), 10)
+        st = int(m.group(1) or m.group(2), 10)
         open_b = m.end() - 1
         close_b = find_balanced_braces(body, open_b)
         row_off = st * symbol_count
