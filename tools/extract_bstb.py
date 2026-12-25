@@ -1051,6 +1051,8 @@ def parse_lex_modes(text: str, state_count: int) -> list[tuple[int, int, int]]:
                 lm = LEX_NO_ACCEPT
             else:
                 lm = int(raw, 0) & 0xFFFF
+        elif "-1" in entry or "END_OF_NON_TERMINAL_EXTRA" in entry:
+            lm = LEX_NO_ACCEPT
         m_em = re.search(r"\.external_lex_state\s*=\s*(\d+)", entry)
         if m_em:
             em = int(m_em.group(1), 10)
