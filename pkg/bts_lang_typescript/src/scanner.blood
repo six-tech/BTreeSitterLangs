@@ -1,0 +1,333 @@
+/// Pure-Blood (`caps: []`) external scanner for TypeScript (`tree-sitter/tree-sitter-typescript @ v0.23.2`, ABI 14, 10 ext tokens).
+namespace bts_lang_typescript
+
+priv const TOK_AUTOMATIC_SEMICOLON: u16 = 0u16
+priv const TOK_TEMPLATE_CHARS: u16 = 1u16
+priv const TOK_TERNARY_QMARK: u16 = 2u16
+priv const TOK_HTML_COMMENT: u16 = 3u16
+priv const TOK_LOGICAL_OR: u16 = 4u16
+priv const TOK_ESCAPE_SEQUENCE: u16 = 5u16
+priv const TOK_REGEX_PATTERN: u16 = 6u16
+priv const TOK_JSX_TEXT: u16 = 7u16
+priv const TOK_FUNCTION_SIG_ASI: u16 = 8u16
+priv const TOK_ERROR_RECOVERY: u16 = 9u16
+
+@inline(always)
+priv fn is_c_wspace(c: u32) -> bool {
+    c == 32u32 || (c >= 9u32 && c <= 13u32)
+}
+
+@inline(always)
+priv fn is_c_wdigit(c: u32) -> bool {
+    c >= 48u32 && c <= 57u32
+}
+
+@inline(always)
+priv fn is_c_walpha(c: u32) -> bool {
+    (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32)
+}
+
+priv fn scan_template_chars(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    lexer.set_result_symbol(TOK_TEMPLATE_CHARS)
+    let has_content = false
+    loop {
+        lexer.mark_end()
+        let la = lexer.lookahead()
+        if la == '`' {
+            return has_content
+        }
+        if la == 0u32 {
+            return false
+        }
+        if la == '$' {
+            lexer.advance(src, false)
+            if lexer.lookahead() == '{' {
+                return has_content
+            }
+        } else if la == '\\' {
+            return has_content
+        } else {
+            lexer.advance(src, false)
+        }
+        has_content = true
+    }
+}
+
+priv fn scan_ws_and_comments(mut lexer: bts_runtime.ExtLexer, src: [u8], mut scanned_comment: bool) -> bool {
+    loop {
+        while is_c_wspace(lexer.lookahead()) {
+            lexer.advance(src, true)
+        }
+        if lexer.lookahead() == '/' {
+            lexer.advance(src, true)
+            if lexer.lookahead() == '/' {
+                lexer.advance(src, true)
+                while lexer.lookahead() != 0u32 && lexer.lookahead() != '\n' {
+                    lexer.advance(src, true)
+                }
+                scanned_comment = true
+            } else if lexer.lookahead() == '*' {
+                lexer.advance(src, true)
+                while lexer.lookahead() != 0u32 {
+                    if lexer.lookahead() == '*' {
+                        lexer.advance(src, true)
+                        if lexer.lookahead() == '/' {
+                            lexer.advance(src, true)
+                            break
+                        }
+                    } else {
+                        lexer.advance(src, true)
+                    }
+                }
+            } else {
+                return false
+            }
+        } else {
+            return true
+        }
+    }
+}
+
+priv fn match_keyword_tail(mut lexer: bts_runtime.ExtLexer, src: [u8], tail: str) -> bool {
+    let i: u64 = 0u64
+    while i < tail.len() {
+        if lexer.lookahead() != tail.byte(i).to_u32() {
+            return false
+        }
+        lexer.advance(src, true)
+        i += 1u64
+    }
+    true
+}
+
+priv fn scan_automatic_semicolon(
+    mut lexer: bts_runtime.ExtLexer,
+    src: [u8],
+    valid_symbols: [u8],
+    mut scanned_comment: bool,
+) -> bool {
+    lexer.set_result_symbol(TOK_AUTOMATIC_SEMICOLON)
+    lexer.mark_end()
+
+    loop {
+        let la = lexer.lookahead()
+        if la == 0u32 {
+            return true
+        }
+        if la == '}' {
+            lexer.advance(src, true)
+            while is_c_wspace(lexer.lookahead()) {
+                lexer.advance(src, true)
+            }
+            if lexer.lookahead() == ':' {
+                return bts_runtime.ext_valid(valid_symbols, TOK_LOGICAL_OR)
+            }
+            return true
+        }
+        if !is_c_wspace(la) {
+            return false
+        }
+        if la == '\n' {
+            break
+        }
+        lexer.advance(src, true)
+    }
+
+    lexer.advance(src, true)
+    if !scan_ws_and_comments(mut lexer, src, mut scanned_comment) {
+        return false
+    }
+
+    let la = lexer.lookahead()
+    if la == '`' || la == ',' || la == '.' || la == ';' || la == '*' || la == '%'
+        || la == '>' || la == '<' || la == '=' || la == '?' || la == '^' || la == '|'
+        || la == '&' || la == '/' || la == ':'
+    {
+        return false
+    }
+    if la == '{' {
+        if bts_runtime.ext_valid(valid_symbols, TOK_FUNCTION_SIG_ASI) {
+            return false
+        }
+        return true
+    }
+    if la == '(' || la == '[' {
+        if bts_runtime.ext_valid(valid_symbols, TOK_LOGICAL_OR) {
+            return false
+        }
+        return true
+    }
+    if la == '+' {
+        lexer.advance(src, true)
+        return lexer.lookahead() == '+'
+    }
+    if la == '-' {
+        lexer.advance(src, true)
+        return lexer.lookahead() == '-'
+    }
+    if la == '!' {
+        lexer.advance(src, true)
+        return lexer.lookahead() != '='
+    }
+    if la == 'i' {
+        lexer.advance(src, true)
+        if lexer.lookahead() != 'n' {
+            return true
+        }
+        lexer.advance(src, true)
+        if !is_c_walpha(lexer.lookahead()) {
+            return false
+        }
+        if !match_keyword_tail(mut lexer, src, "stanceof") {
+            return true
+        }
+        if !is_c_walpha(lexer.lookahead()) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn scan_ternary_qmark(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    while is_c_wspace(lexer.lookahead()) {
+        lexer.advance(src, true)
+    }
+    if lexer.lookahead() == '?' {
+        lexer.advance(src, false)
+        if lexer.lookahead() == '?' || lexer.lookahead() == '.' {
+            return false
+        }
+        lexer.mark_end()
+        lexer.set_result_symbol(TOK_TERNARY_QMARK)
+        while is_c_wspace(lexer.lookahead()) {
+            lexer.advance(src, false)
+        }
+        let la = lexer.lookahead()
+        if la == ':' || la == ')' || la == ',' {
+            return false
+        }
+        if la == '.' {
+            lexer.advance(src, false)
+            return is_c_wdigit(lexer.lookahead())
+        }
+        return true
+    }
+    false
+}
+
+priv fn scan_closing_comment(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    while is_c_wspace(lexer.lookahead()) || lexer.lookahead() == 0x2028u32 || lexer.lookahead() == 0x2029u32 {
+        lexer.advance(src, true)
+    }
+    if lexer.lookahead() == '<' {
+        let pat = "<!--"
+        let i: u64 = 0u64
+        while i < 4u64 {
+            if lexer.lookahead() != pat.byte(i).to_u32() {
+                return false
+            }
+            lexer.advance(src, false)
+            i += 1u64
+        }
+    } else if lexer.lookahead() == '-' {
+        let pat = "-->"
+        let i: u64 = 0u64
+        while i < 3u64 {
+            if lexer.lookahead() != pat.byte(i).to_u32() {
+                return false
+            }
+            lexer.advance(src, false)
+            i += 1u64
+        }
+    } else {
+        return false
+    }
+    while lexer.lookahead() != 0u32 && lexer.lookahead() != '\n' && lexer.lookahead() != 0x2028u32 && lexer.lookahead() != 0x2029u32 {
+        lexer.advance(src, false)
+    }
+    lexer.set_result_symbol(TOK_HTML_COMMENT)
+    lexer.mark_end()
+    true
+}
+
+priv fn scan_jsx_text(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    let saw_text = false
+    let at_newline = false
+    while lexer.lookahead() != 0u32
+        && lexer.lookahead() != '<'
+        && lexer.lookahead() != '>'
+        && lexer.lookahead() != '{'
+        && lexer.lookahead() != '}'
+        && lexer.lookahead() != '&'
+    {
+        let ws = is_c_wspace(lexer.lookahead())
+        if lexer.lookahead() == '\n' {
+            at_newline = true
+        } else {
+            at_newline = at_newline && ws
+            if !at_newline {
+                saw_text = true
+            }
+        }
+        lexer.advance(src, false)
+    }
+    lexer.set_result_symbol(TOK_JSX_TEXT)
+    saw_text
+}
+
+/// Stateless pure-Blood `ExternalScanner` for TypeScript.
+@derive(Copy, std.Eq, std.Show)
+pub struct Scanner {}
+
+/// Construct a new TypeScript external scanner.
+pub fn Scanner.new() -> Scanner {
+    Scanner {}
+}
+
+impl bts_runtime.ExternalScanner for Scanner {
+    fn reset(mut _s: Scanner) {}
+
+    fn serialize(_s: Scanner, mut buf: Vec<u8>) {
+        buf.clear()
+    }
+
+    fn deserialize(mut _s: Scanner, _bytes: [u8]) {}
+
+    fn scan(mut _s: Scanner, valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+        let v_asi = bts_runtime.ext_valid(valid_symbols, TOK_AUTOMATIC_SEMICOLON)
+        if bts_runtime.ext_valid(valid_symbols, TOK_TEMPLATE_CHARS) {
+            if v_asi {
+                return false
+            }
+            return scan_template_chars(mut lexer, src)
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_JSX_TEXT) && scan_jsx_text(mut lexer, src) {
+            return true
+        }
+
+        let v_qmark = bts_runtime.ext_valid(valid_symbols, TOK_TERNARY_QMARK)
+        if v_asi || bts_runtime.ext_valid(valid_symbols, TOK_FUNCTION_SIG_ASI) {
+            let scanned_comment = false
+            let ret = scan_automatic_semicolon(mut lexer, src, valid_symbols, mut scanned_comment)
+            if !ret && !scanned_comment && v_qmark && lexer.lookahead() == '?' {
+                return scan_ternary_qmark(mut lexer, src)
+            }
+            return ret
+        }
+
+        if v_qmark {
+            return scan_ternary_qmark(mut lexer, src)
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_HTML_COMMENT)
+            && !bts_runtime.ext_valid(valid_symbols, TOK_LOGICAL_OR)
+            && !bts_runtime.ext_valid(valid_symbols, TOK_ESCAPE_SEQUENCE)
+            && !bts_runtime.ext_valid(valid_symbols, TOK_REGEX_PATTERN)
+        {
+            return scan_closing_comment(mut lexer, src)
+        }
+
+        false
+    }
+}

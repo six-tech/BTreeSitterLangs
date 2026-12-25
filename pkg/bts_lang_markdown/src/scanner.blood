@@ -1,0 +1,1389 @@
+/// Pure-Blood (`caps: []`) 47-token stateful GLR external scanner for Markdown blocks
+/// (`tree-sitter-grammars/tree-sitter-markdown @ v0.5.4`, ABI 15).
+namespace bts_lang_markdown
+
+priv const TOK_LINE_ENDING: u16 = 0u16
+priv const TOK_SOFT_LINE_ENDING: u16 = 1u16
+priv const TOK_BLOCK_CLOSE: u16 = 2u16
+priv const TOK_BLOCK_CONTINUATION: u16 = 3u16
+priv const TOK_BLOCK_QUOTE_START: u16 = 4u16
+priv const TOK_INDENTED_CHUNK_START: u16 = 5u16
+priv const TOK_ATX_H1_MARKER: u16 = 6u16
+priv const TOK_ATX_H2_MARKER: u16 = 7u16
+priv const TOK_ATX_H3_MARKER: u16 = 8u16
+priv const TOK_ATX_H4_MARKER: u16 = 9u16
+priv const TOK_ATX_H5_MARKER: u16 = 10u16
+priv const TOK_ATX_H6_MARKER: u16 = 11u16
+priv const TOK_SETEXT_H1_UNDERLINE: u16 = 12u16
+priv const TOK_SETEXT_H2_UNDERLINE: u16 = 13u16
+priv const TOK_THEMATIC_BREAK: u16 = 14u16
+priv const TOK_LIST_MARKER_MINUS: u16 = 15u16
+priv const TOK_LIST_MARKER_PLUS: u16 = 16u16
+priv const TOK_LIST_MARKER_STAR: u16 = 17u16
+priv const TOK_LIST_MARKER_PARENTHESIS: u16 = 18u16
+priv const TOK_LIST_MARKER_DOT: u16 = 19u16
+priv const TOK_LIST_MARKER_MINUS_DONT_INTERRUPT: u16 = 20u16
+priv const TOK_LIST_MARKER_PLUS_DONT_INTERRUPT: u16 = 21u16
+priv const TOK_LIST_MARKER_STAR_DONT_INTERRUPT: u16 = 22u16
+priv const TOK_LIST_MARKER_PARENTHESIS_DONT_INTERRUPT: u16 = 23u16
+priv const TOK_LIST_MARKER_DOT_DONT_INTERRUPT: u16 = 24u16
+priv const TOK_FENCED_CODE_BLOCK_START_BACKTICK: u16 = 25u16
+priv const TOK_FENCED_CODE_BLOCK_START_TILDE: u16 = 26u16
+priv const TOK_BLANK_LINE_START: u16 = 27u16
+priv const TOK_FENCED_CODE_BLOCK_END_BACKTICK: u16 = 28u16
+priv const TOK_FENCED_CODE_BLOCK_END_TILDE: u16 = 29u16
+priv const TOK_HTML_BLOCK_1_START: u16 = 30u16
+priv const TOK_HTML_BLOCK_1_END: u16 = 31u16
+priv const TOK_HTML_BLOCK_2_START: u16 = 32u16
+priv const TOK_HTML_BLOCK_3_START: u16 = 33u16
+priv const TOK_HTML_BLOCK_4_START: u16 = 34u16
+priv const TOK_HTML_BLOCK_5_START: u16 = 35u16
+priv const TOK_HTML_BLOCK_6_START: u16 = 36u16
+priv const TOK_HTML_BLOCK_7_START: u16 = 37u16
+priv const TOK_CLOSE_BLOCK: u16 = 38u16
+priv const TOK_NO_INDENTED_CHUNK: u16 = 39u16
+priv const TOK_ERROR: u16 = 40u16
+priv const TOK_TRIGGER_ERROR: u16 = 41u16
+priv const TOK_EOF: u16 = 42u16
+priv const TOK_MINUS_METADATA: u16 = 43u16
+priv const TOK_PLUS_METADATA: u16 = 44u16
+priv const TOK_PIPE_TABLE_START: u16 = 45u16
+priv const TOK_PIPE_TABLE_LINE_ENDING: u16 = 46u16
+priv const NUM_TOKEN_TYPES: u64 = 47u64
+
+// Block kinds matching upstream `enum Block` (0..=19)
+priv const BLK_BLOCK_QUOTE: u8 = 0u8
+priv const BLK_INDENTED_CODE_BLOCK: u8 = 1u8
+priv const BLK_LIST_ITEM: u8 = 2u8
+priv const BLK_LIST_ITEM_MAX: u8 = 17u8
+priv const BLK_FENCED_CODE_BLOCK: u8 = 18u8
+priv const BLK_ANONYMOUS: u8 = 19u8
+
+// Matches upstream `(TREE_SITTER_SERIALIZATION_BUFFER_SIZE - 5) / sizeof(Block)` = (1024 - 5) / 4 = 254.
+priv const MAX_OPEN_BLOCKS: u64 = 254u64
+
+priv const STATE_MATCHING: u8 = 1u8
+priv const STATE_WAS_SOFT_LINE_BREAK: u8 = 2u8
+priv const STATE_CLOSE_BLOCK: u8 = 16u8
+
+priv const PARAGRAPH_INTERRUPT_SYMBOLS: [u8; 47] = [
+    0u8, // LINE_ENDING
+    0u8, // SOFT_LINE_ENDING
+    0u8, // BLOCK_CLOSE
+    0u8, // BLOCK_CONTINUATION
+    1u8, // BLOCK_QUOTE_START
+    0u8, // INDENTED_CHUNK_START
+    1u8, // ATX_H1_MARKER
+    1u8, // ATX_H2_MARKER
+    1u8, // ATX_H3_MARKER
+    1u8, // ATX_H4_MARKER
+    1u8, // ATX_H5_MARKER
+    1u8, // ATX_H6_MARKER
+    1u8, // SETEXT_H1_UNDERLINE
+    1u8, // SETEXT_H2_UNDERLINE
+    1u8, // THEMATIC_BREAK
+    1u8, // LIST_MARKER_MINUS
+    1u8, // LIST_MARKER_PLUS
+    1u8, // LIST_MARKER_STAR
+    1u8, // LIST_MARKER_PARENTHESIS
+    1u8, // LIST_MARKER_DOT
+    0u8, // LIST_MARKER_MINUS_DONT_INTERRUPT
+    0u8, // LIST_MARKER_PLUS_DONT_INTERRUPT
+    0u8, // LIST_MARKER_STAR_DONT_INTERRUPT
+    0u8, // LIST_MARKER_PARENTHESIS_DONT_INTERRUPT
+    0u8, // LIST_MARKER_DOT_DONT_INTERRUPT
+    1u8, // FENCED_CODE_BLOCK_START_BACKTICK
+    1u8, // FENCED_CODE_BLOCK_START_TILDE
+    1u8, // BLANK_LINE_START
+    0u8, // FENCED_CODE_BLOCK_END_BACKTICK
+    0u8, // FENCED_CODE_BLOCK_END_TILDE
+    1u8, // HTML_BLOCK_1_START
+    0u8, // HTML_BLOCK_1_END
+    1u8, // HTML_BLOCK_2_START
+    1u8, // HTML_BLOCK_3_START
+    1u8, // HTML_BLOCK_4_START
+    1u8, // HTML_BLOCK_5_START
+    1u8, // HTML_BLOCK_6_START
+    0u8, // HTML_BLOCK_7_START
+    0u8, // CLOSE_BLOCK
+    0u8, // NO_INDENTED_CHUNK
+    0u8, // ERROR
+    0u8, // TRIGGER_ERROR
+    0u8, // TOKEN_EOF
+    0u8, // MINUS_METADATA
+    0u8, // PLUS_METADATA
+    1u8, // PIPE_TABLE_START
+    0u8, // PIPE_TABLE_LINE_ENDING
+]
+
+@inline(always)
+priv fn is_md_punctuation(c: u8) -> bool {
+    (c >= '!' && c <= '/') || (c >= ':' && c <= '@') || (c >= '[' && c <= '`') || (c >= '{' && c <= '~')
+}
+
+@inline(always)
+priv fn is_ascii_digit(c: u32) -> bool {
+    c >= 48u32 && c <= 57u32
+}
+
+@inline(always)
+priv fn is_c_walpha(c: u32) -> bool {
+    (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32)
+}
+
+@inline(always)
+priv fn is_c_walnum(c: u32) -> bool {
+    is_c_walpha(c) || is_ascii_digit(c)
+}
+
+@inline(always)
+priv fn to_ascii_lower(c: u32) -> u8 {
+    if c >= 65u32 && c <= 90u32 {
+        (c + 32u32).to_u8()
+    } else {
+        (c & 0xFFu32).to_u8()
+    }
+}
+
+@overflow(wrap)
+priv fn add_u8(a: u8, b: u8) -> u8 {
+    a + b
+}
+
+@overflow(wrap)
+priv fn sub_u8(a: u8, b: u8) -> u8 {
+    a - b
+}
+
+@inline(always)
+priv fn list_item_indentation(block: u8) -> u8 {
+    add_u8(sub_u8(block, BLK_LIST_ITEM), 2u8)
+}
+
+priv fn opens_block(tok: u16) -> bool {
+    tok == TOK_BLOCK_QUOTE_START
+        || tok == TOK_INDENTED_CHUNK_START
+        || (tok >= TOK_LIST_MARKER_MINUS && tok <= TOK_LIST_MARKER_DOT_DONT_INTERRUPT)
+        || tok == TOK_FENCED_CODE_BLOCK_START_BACKTICK
+        || tok == TOK_FENCED_CODE_BLOCK_START_TILDE
+        || tok == TOK_HTML_BLOCK_1_START
+        || (tok >= TOK_HTML_BLOCK_2_START && tok <= TOK_HTML_BLOCK_7_START)
+}
+
+priv fn is_html_tag_rule_1(name: [u8]) -> bool {
+    name.eq("pre") || name.eq("script") || name.eq("style")
+}
+
+priv fn is_html_tag_rule_7(name: [u8]) -> bool {
+    let n = name.len()
+    if n == 1u64 {
+        return name[0u64] == 'p'
+    }
+    if n == 2u64 {
+        return name.eq("dd") || name.eq("dl") || name.eq("dt") || name.eq("h1")
+            || name.eq("h2") || name.eq("h3") || name.eq("h4") || name.eq("h5")
+            || name.eq("h6") || name.eq("hr") || name.eq("li") || name.eq("ol")
+            || name.eq("td") || name.eq("th") || name.eq("tr") || name.eq("ul")
+    }
+    if n == 3u64 {
+        return name.eq("col") || name.eq("dir") || name.eq("div") || name.eq("nav")
+    }
+    if n == 4u64 {
+        return name.eq("base") || name.eq("body") || name.eq("form") || name.eq("head")
+            || name.eq("html") || name.eq("link") || name.eq("main") || name.eq("menu")
+    }
+    if n == 5u64 {
+        return name.eq("aside") || name.eq("frame") || name.eq("param") || name.eq("table")
+            || name.eq("tbody") || name.eq("tfoot") || name.eq("thead") || name.eq("title")
+            || name.eq("track")
+    }
+    if n == 6u64 {
+        return name.eq("center") || name.eq("dialog") || name.eq("figure") || name.eq("footer")
+            || name.eq("header") || name.eq("iframe") || name.eq("legend") || name.eq("option")
+            || name.eq("source")
+    }
+    if n == 7u64 {
+        return name.eq("address") || name.eq("article") || name.eq("caption") || name.eq("details")
+            || name.eq("section") || name.eq("summary")
+    }
+    if n == 8u64 {
+        return name.eq("basefont") || name.eq("colgroup") || name.eq("fieldset") || name.eq("frameset")
+            || name.eq("menuitem") || name.eq("noframes") || name.eq("optgroup")
+    }
+    name.eq("blockquote") || name.eq("figcaption")
+}
+
+/// Stateful pure-Blood `ExternalScanner` for Markdown block structure (47 external tokens).
+pub struct Scanner {
+    priv open_blocks: Vec<u8>
+    priv state: u8
+    priv matched: u8
+    priv indentation: u8
+    priv column: u8
+    priv fenced_code_block_delimiter_length: u8
+    priv simulate: bool
+}
+
+/// Construct a new Markdown block external scanner.
+pub fn Scanner.new() -> Scanner {
+    Scanner {
+        open_blocks: [],
+        state: 0u8,
+        matched: 0u8,
+        indentation: 0u8,
+        column: 0u8,
+        fenced_code_block_delimiter_length: 0u8,
+        simulate: false,
+    }
+}
+
+priv fn push_block(mut s: Scanner, b: u8) {
+    s.open_blocks.push(b)
+}
+
+priv fn pop_block(mut s: Scanner) {
+    if s.open_blocks.len() > 0u64 {
+        s.open_blocks.truncate(s.open_blocks.len() - 1u64)
+    }
+}
+
+priv fn mark_end_md(s: Scanner, mut lexer: bts_runtime.ExtLexer) {
+    if !s.simulate {
+        lexer.mark_end()
+    }
+}
+
+priv fn advance_md(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> u8 {
+    let size: u8 = if lexer.lookahead() == '\t' {
+        let sz = 4u8 - s.column
+        s.column = 0u8
+        sz
+    } else {
+        s.column = (s.column + 1u8) % 4u8
+        1u8
+    }
+    lexer.advance(src, false)
+    size
+}
+
+priv fn match_block(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8], block: u8) -> bool {
+    if block == BLK_INDENTED_CODE_BLOCK {
+        while s.indentation < 4u8 {
+            if lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+                s.indentation = add_u8(s.indentation, advance_md(mut s, mut lexer, src))
+            } else {
+                break
+            }
+        }
+        if s.indentation >= 4u8 && lexer.lookahead() != '\n' && lexer.lookahead() != '\r' {
+            s.indentation = sub_u8(s.indentation, 4u8)
+            return true
+        }
+        return false
+    }
+    if block >= BLK_LIST_ITEM && block <= BLK_LIST_ITEM_MAX {
+        let req = list_item_indentation(block)
+        while s.indentation < req {
+            if lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+                s.indentation = add_u8(s.indentation, advance_md(mut s, mut lexer, src))
+            } else {
+                break
+            }
+        }
+        if s.indentation >= req {
+            s.indentation = sub_u8(s.indentation, req)
+            return true
+        }
+        if lexer.lookahead() == '\n' || lexer.lookahead() == '\r' {
+            s.indentation = 0u8
+            return true
+        }
+        return false
+    }
+    if block == BLK_BLOCK_QUOTE {
+        while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+            s.indentation = add_u8(s.indentation, advance_md(mut s, mut lexer, src))
+        }
+        if lexer.lookahead() == '>' {
+            let _ = advance_md(mut s, mut lexer, src)
+            s.indentation = 0u8
+            if lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+                let sp = advance_md(mut s, mut lexer, src)
+                s.indentation = add_u8(s.indentation, sub_u8(sp, 1u8))
+            }
+            return true
+        }
+        return false
+    }
+    if block == BLK_FENCED_CODE_BLOCK || block == BLK_ANONYMOUS {
+        return true
+    }
+    false
+}
+
+priv fn parse_fenced_code_block(
+    mut s: Scanner,
+    delim: u32,
+    mut lexer: bts_runtime.ExtLexer,
+    src: [u8],
+    valid_symbols: [u8],
+) -> bool {
+    let start_tok = if delim == '`' { TOK_FENCED_CODE_BLOCK_START_BACKTICK } else { TOK_FENCED_CODE_BLOCK_START_TILDE }
+    let end_tok = if delim == '`' { TOK_FENCED_CODE_BLOCK_END_BACKTICK } else { TOK_FENCED_CODE_BLOCK_END_TILDE }
+    if !bts_runtime.ext_valid(valid_symbols, start_tok) && !bts_runtime.ext_valid(valid_symbols, end_tok) {
+        return false
+    }
+    let level: u8 = 0u8
+    while lexer.lookahead() == delim {
+        let _ = advance_md(mut s, mut lexer, src)
+        level = add_u8(level, 1u8)
+    }
+    mark_end_md(s, mut lexer)
+    if bts_runtime.ext_valid(valid_symbols, end_tok)
+        && s.indentation < 4u8
+        && level >= s.fenced_code_block_delimiter_length
+    {
+        while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+            let _ = advance_md(mut s, mut lexer, src)
+        }
+        let is_eof = lexer.eof()
+        if is_eof {
+            mark_end_md(s, mut lexer)
+        }
+        if lexer.lookahead() == '\n' || lexer.lookahead() == '\r' || is_eof {
+            s.fenced_code_block_delimiter_length = 0u8
+            lexer.set_result_symbol(end_tok)
+            return true
+        }
+    }
+    if bts_runtime.ext_valid(valid_symbols, start_tok) && level >= 3u8 {
+        let info_has_bt = false
+        if delim == '`' {
+            while lexer.lookahead() != '\n' && lexer.lookahead() != '\r' && !lexer.eof() {
+                if lexer.lookahead() == '`' {
+                    info_has_bt = true
+                    break
+                }
+                let _ = advance_md(mut s, mut lexer, src)
+            }
+        }
+        if !info_has_bt {
+            lexer.set_result_symbol(start_tok)
+            if !s.simulate {
+                push_block(mut s, BLK_FENCED_CODE_BLOCK)
+            }
+            s.fenced_code_block_delimiter_length = level
+            s.indentation = 0u8
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_star(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8], valid_symbols: [u8]) -> bool {
+    if !bts_runtime.ext_valid(valid_symbols, TOK_THEMATIC_BREAK)
+        && !bts_runtime.ext_valid(valid_symbols, TOK_LIST_MARKER_STAR)
+        && !bts_runtime.ext_valid(valid_symbols, TOK_LIST_MARKER_STAR_DONT_INTERRUPT)
+    {
+        return false
+    }
+    let _ = advance_md(mut s, mut lexer, src)
+    mark_end_md(s, mut lexer)
+    let star_count: u64 = 1u64
+    let extra_indentation: u8 = 0u8
+    loop {
+        if lexer.lookahead() == '*' {
+            if star_count == 1u64 && extra_indentation >= 1u8 && bts_runtime.ext_valid(valid_symbols, TOK_LIST_MARKER_STAR) {
+                mark_end_md(s, mut lexer)
+            }
+            star_count += 1u64
+            let _ = advance_md(mut s, mut lexer, src)
+        } else if lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+            let adv = advance_md(mut s, mut lexer, src)
+            if star_count == 1u64 {
+                extra_indentation = add_u8(extra_indentation, adv)
+            }
+        } else {
+            break
+        }
+    }
+    let line_end = lexer.lookahead() == '\n' || lexer.lookahead() == '\r'
+    let dont_interrupt = false
+    if star_count == 1u64 && line_end {
+        extra_indentation = 1u8
+        dont_interrupt = s.matched.to_u64() == s.open_blocks.len()
+    }
+    let thematic_break = star_count >= 3u64 && line_end
+    let list_marker_star = star_count >= 1u64 && extra_indentation >= 1u8
+    if bts_runtime.ext_valid(valid_symbols, TOK_THEMATIC_BREAK) && thematic_break && s.indentation < 4u8 {
+        lexer.set_result_symbol(TOK_THEMATIC_BREAK)
+        mark_end_md(s, mut lexer)
+        s.indentation = 0u8
+        return true
+    }
+    let list_tok = if dont_interrupt { TOK_LIST_MARKER_STAR_DONT_INTERRUPT } else { TOK_LIST_MARKER_STAR }
+    if bts_runtime.ext_valid(valid_symbols, list_tok) && list_marker_star {
+        if star_count == 1u64 {
+            mark_end_md(s, mut lexer)
+        }
+        extra_indentation = sub_u8(extra_indentation, 1u8)
+        if extra_indentation <= 3u8 {
+            extra_indentation = add_u8(extra_indentation, s.indentation)
+            s.indentation = 0u8
+        } else {
+            let tmp = s.indentation
+            s.indentation = extra_indentation
+            extra_indentation = tmp
+        }
+        if !s.simulate {
+            push_block(mut s, add_u8(BLK_LIST_ITEM, extra_indentation))
+        }
+        lexer.set_result_symbol(list_tok)
+        return true
+    }
+    false
+}
+
+priv fn parse_thematic_break_underscore(
+    mut s: Scanner,
+    mut lexer: bts_runtime.ExtLexer,
+    src: [u8],
+    valid_symbols: [u8],
+) -> bool {
+    if !bts_runtime.ext_valid(valid_symbols, TOK_THEMATIC_BREAK) {
+        return false
+    }
+    let _ = advance_md(mut s, mut lexer, src)
+    mark_end_md(s, mut lexer)
+    let count: u64 = 1u64
+    loop {
+        if lexer.lookahead() == '_' {
+            count += 1u64
+            let _ = advance_md(mut s, mut lexer, src)
+        } else if lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+            let _ = advance_md(mut s, mut lexer, src)
+        } else {
+            break
+        }
+    }
+    let line_end = lexer.lookahead() == '\n' || lexer.lookahead() == '\r'
+    if count >= 3u64 && line_end {
+        lexer.set_result_symbol(TOK_THEMATIC_BREAK)
+        mark_end_md(s, mut lexer)
+        s.indentation = 0u8
+        return true
+    }
+    false
+}
+
+priv fn parse_block_quote(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8], valid_symbols: [u8]) -> bool {
+    if bts_runtime.ext_valid(valid_symbols, TOK_BLOCK_QUOTE_START) {
+        let _ = advance_md(mut s, mut lexer, src)
+        s.indentation = 0u8
+        if lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+            let sp = advance_md(mut s, mut lexer, src)
+            s.indentation = add_u8(s.indentation, sub_u8(sp, 1u8))
+        }
+        lexer.set_result_symbol(TOK_BLOCK_QUOTE_START)
+        if !s.simulate {
+            push_block(mut s, BLK_BLOCK_QUOTE)
+        }
+        return true
+    }
+    false
+}
+
+priv fn parse_atx_heading(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8], valid_symbols: [u8]) -> bool {
+    if bts_runtime.ext_valid(valid_symbols, TOK_ATX_H1_MARKER) && s.indentation <= 3u8 {
+        mark_end_md(s, mut lexer)
+        let level: u16 = 0u16
+        while lexer.lookahead() == '#' && level <= 6u16 {
+            let _ = advance_md(mut s, mut lexer, src)
+            level += 1u16
+        }
+        let la = lexer.lookahead()
+        if level >= 1u16 && level <= 6u16 && (la == ' ' || la == '\t' || la == '\n' || la == '\r') {
+            lexer.set_result_symbol(TOK_ATX_H1_MARKER + (level - 1u16))
+            s.indentation = 0u8
+            mark_end_md(s, mut lexer)
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_setext_underline(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8], valid_symbols: [u8]) -> bool {
+    if bts_runtime.ext_valid(valid_symbols, TOK_SETEXT_H1_UNDERLINE) && s.matched.to_u64() == s.open_blocks.len() {
+        mark_end_md(s, mut lexer)
+        while lexer.lookahead() == '=' {
+            let _ = advance_md(mut s, mut lexer, src)
+        }
+        while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+            let _ = advance_md(mut s, mut lexer, src)
+        }
+        if lexer.lookahead() == '\n' || lexer.lookahead() == '\r' {
+            lexer.set_result_symbol(TOK_SETEXT_H1_UNDERLINE)
+            mark_end_md(s, mut lexer)
+            return true
+        }
+    }
+    false
+}
+
+priv fn consume_newline_md(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) {
+    if lexer.lookahead() == '\r' {
+        let _ = advance_md(mut s, mut lexer, src)
+        if lexer.lookahead() == '\n' {
+            let _ = advance_md(mut s, mut lexer, src)
+        }
+    } else {
+        let _ = advance_md(mut s, mut lexer, src)
+    }
+}
+
+priv fn parse_plus(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8], valid_symbols: [u8]) -> bool {
+    if s.indentation <= 3u8
+        && (bts_runtime.ext_valid(valid_symbols, TOK_LIST_MARKER_PLUS)
+            || bts_runtime.ext_valid(valid_symbols, TOK_LIST_MARKER_PLUS_DONT_INTERRUPT)
+            || bts_runtime.ext_valid(valid_symbols, TOK_PLUS_METADATA))
+    {
+        let _ = advance_md(mut s, mut lexer, src)
+        if bts_runtime.ext_valid(valid_symbols, TOK_PLUS_METADATA) && lexer.lookahead() == '+' {
+            let _ = advance_md(mut s, mut lexer, src)
+            if lexer.lookahead() != '+' {
+                return false
+            }
+            let _ = advance_md(mut s, mut lexer, src)
+            while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+                let _ = advance_md(mut s, mut lexer, src)
+            }
+            if lexer.lookahead() != '\n' && lexer.lookahead() != '\r' {
+                return false
+            }
+            loop {
+                consume_newline_md(mut s, mut lexer, src)
+                let plus_count: u64 = 0u64
+                while lexer.lookahead() == '+' {
+                    plus_count += 1u64
+                    let _ = advance_md(mut s, mut lexer, src)
+                }
+                if plus_count == 3u64 {
+                    while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+                        let _ = advance_md(mut s, mut lexer, src)
+                    }
+                    if lexer.lookahead() == '\r' || lexer.lookahead() == '\n' {
+                        consume_newline_md(mut s, mut lexer, src)
+                        mark_end_md(s, mut lexer)
+                        lexer.set_result_symbol(TOK_PLUS_METADATA)
+                        return true
+                    }
+                }
+                while lexer.lookahead() != '\n' && lexer.lookahead() != '\r' && !lexer.eof() {
+                    let _ = advance_md(mut s, mut lexer, src)
+                }
+                if lexer.eof() {
+                    break
+                }
+            }
+        } else {
+            let extra_indentation: u8 = 0u8
+            while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+                extra_indentation = add_u8(extra_indentation, advance_md(mut s, mut lexer, src))
+            }
+            let dont_interrupt = false
+            if lexer.lookahead() == '\r' || lexer.lookahead() == '\n' {
+                extra_indentation = 1u8
+                dont_interrupt = true
+            }
+            dont_interrupt = dont_interrupt && s.matched.to_u64() == s.open_blocks.len()
+            let tok = if dont_interrupt { TOK_LIST_MARKER_PLUS_DONT_INTERRUPT } else { TOK_LIST_MARKER_PLUS }
+            if extra_indentation >= 1u8 && bts_runtime.ext_valid(valid_symbols, tok) {
+                lexer.set_result_symbol(tok)
+                extra_indentation = sub_u8(extra_indentation, 1u8)
+                if extra_indentation <= 3u8 {
+                    extra_indentation = add_u8(extra_indentation, s.indentation)
+                    s.indentation = 0u8
+                } else {
+                    let tmp = s.indentation
+                    s.indentation = extra_indentation
+                    extra_indentation = tmp
+                }
+                if !s.simulate {
+                    push_block(mut s, add_u8(BLK_LIST_ITEM, extra_indentation))
+                }
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn parse_ordered_list_marker(
+    mut s: Scanner,
+    mut lexer: bts_runtime.ExtLexer,
+    src: [u8],
+    valid_symbols: [u8],
+) -> bool {
+    if s.indentation <= 3u8
+        && (bts_runtime.ext_valid(valid_symbols, TOK_LIST_MARKER_PARENTHESIS)
+            || bts_runtime.ext_valid(valid_symbols, TOK_LIST_MARKER_DOT)
+            || bts_runtime.ext_valid(valid_symbols, TOK_LIST_MARKER_PARENTHESIS_DONT_INTERRUPT)
+            || bts_runtime.ext_valid(valid_symbols, TOK_LIST_MARKER_DOT_DONT_INTERRUPT))
+    {
+        let digits: u8 = 1u8
+        let _ = advance_md(mut s, mut lexer, src)
+        while is_ascii_digit(lexer.lookahead()) {
+            if digits < 10u8 {
+                digits += 1u8
+            }
+            let _ = advance_md(mut s, mut lexer, src)
+        }
+        let dont_interrupt = digits > 1u8
+        if digits <= 9u8 {
+            let dot = false
+            let paren = false
+            if lexer.lookahead() == '.' {
+                let _ = advance_md(mut s, mut lexer, src)
+                dot = true
+            } else if lexer.lookahead() == ')' {
+                let _ = advance_md(mut s, mut lexer, src)
+                paren = true
+            }
+            if dot || paren {
+                let extra_indentation: u8 = 0u8
+                while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+                    extra_indentation = add_u8(extra_indentation, advance_md(mut s, mut lexer, src))
+                }
+                let line_end = lexer.lookahead() == '\n' || lexer.lookahead() == '\r'
+                if line_end {
+                    extra_indentation = 1u8
+                    dont_interrupt = true
+                }
+                dont_interrupt = dont_interrupt && s.matched.to_u64() == s.open_blocks.len()
+                let marker = if dot {
+                    if dont_interrupt { TOK_LIST_MARKER_DOT_DONT_INTERRUPT } else { TOK_LIST_MARKER_DOT }
+                } else {
+                    if dont_interrupt { TOK_LIST_MARKER_PARENTHESIS_DONT_INTERRUPT } else { TOK_LIST_MARKER_PARENTHESIS }
+                }
+                if extra_indentation >= 1u8 && bts_runtime.ext_valid(valid_symbols, marker) {
+                    lexer.set_result_symbol(marker)
+                    extra_indentation = sub_u8(extra_indentation, 1u8)
+                    if extra_indentation <= 3u8 {
+                        extra_indentation = add_u8(extra_indentation, s.indentation)
+                        s.indentation = 0u8
+                    } else {
+                        let tmp = s.indentation
+                        s.indentation = extra_indentation
+                        extra_indentation = tmp
+                    }
+                    if !s.simulate {
+                        push_block(mut s, add_u8(add_u8(BLK_LIST_ITEM, extra_indentation), digits))
+                    }
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn parse_minus(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8], valid_symbols: [u8]) -> bool {
+    if s.indentation <= 3u8
+        && (bts_runtime.ext_valid(valid_symbols, TOK_LIST_MARKER_MINUS)
+            || bts_runtime.ext_valid(valid_symbols, TOK_LIST_MARKER_MINUS_DONT_INTERRUPT)
+            || bts_runtime.ext_valid(valid_symbols, TOK_SETEXT_H2_UNDERLINE)
+            || bts_runtime.ext_valid(valid_symbols, TOK_THEMATIC_BREAK)
+            || bts_runtime.ext_valid(valid_symbols, TOK_MINUS_METADATA))
+    {
+        mark_end_md(s, mut lexer)
+        let ws_after_minus = false
+        let minus_after_ws = false
+        let minus_count: u64 = 0u64
+        let extra_indentation: u8 = 0u8
+
+        loop {
+            if lexer.lookahead() == '-' {
+                if minus_count == 1u64 && extra_indentation >= 1u8 {
+                    mark_end_md(s, mut lexer)
+                }
+                minus_count += 1u64
+                let _ = advance_md(mut s, mut lexer, src)
+                minus_after_ws = ws_after_minus
+            } else if lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+                let adv = advance_md(mut s, mut lexer, src)
+                if minus_count == 1u64 {
+                    extra_indentation = add_u8(extra_indentation, adv)
+                }
+                ws_after_minus = true
+            } else {
+                break
+            }
+        }
+        let line_end = lexer.lookahead() == '\n' || lexer.lookahead() == '\r'
+        let dont_interrupt = false
+        if minus_count == 1u64 && line_end {
+            extra_indentation = 1u8
+            dont_interrupt = true
+        }
+        dont_interrupt = dont_interrupt && s.matched.to_u64() == s.open_blocks.len()
+        let thematic_break = minus_count >= 3u64 && line_end
+        let underline = minus_count >= 1u64 && !minus_after_ws && line_end && s.matched.to_u64() == s.open_blocks.len()
+        let list_marker_minus = minus_count >= 1u64 && extra_indentation >= 1u8
+        let success = false
+        let list_tok = if dont_interrupt { TOK_LIST_MARKER_MINUS_DONT_INTERRUPT } else { TOK_LIST_MARKER_MINUS }
+        if bts_runtime.ext_valid(valid_symbols, TOK_SETEXT_H2_UNDERLINE) && underline {
+            lexer.set_result_symbol(TOK_SETEXT_H2_UNDERLINE)
+            mark_end_md(s, mut lexer)
+            s.indentation = 0u8
+            success = true
+        } else if bts_runtime.ext_valid(valid_symbols, TOK_THEMATIC_BREAK) && thematic_break {
+            lexer.set_result_symbol(TOK_THEMATIC_BREAK)
+            mark_end_md(s, mut lexer)
+            s.indentation = 0u8
+            success = true
+        } else if bts_runtime.ext_valid(valid_symbols, list_tok) && list_marker_minus {
+            if minus_count == 1u64 {
+                mark_end_md(s, mut lexer)
+            }
+            extra_indentation = sub_u8(extra_indentation, 1u8)
+            if extra_indentation <= 3u8 {
+                extra_indentation = add_u8(extra_indentation, s.indentation)
+                s.indentation = 0u8
+            } else {
+                let tmp = s.indentation
+                s.indentation = extra_indentation
+                extra_indentation = tmp
+            }
+            if !s.simulate {
+                push_block(mut s, add_u8(BLK_LIST_ITEM, extra_indentation))
+            }
+            lexer.set_result_symbol(list_tok)
+            return true
+        }
+        if minus_count == 3u64 && !minus_after_ws && line_end && bts_runtime.ext_valid(valid_symbols, TOK_MINUS_METADATA) {
+            loop {
+                consume_newline_md(mut s, mut lexer, src)
+                let mc: u64 = 0u64
+                while lexer.lookahead() == '-' {
+                    mc += 1u64
+                    let _ = advance_md(mut s, mut lexer, src)
+                }
+                if mc == 3u64 {
+                    while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+                        let _ = advance_md(mut s, mut lexer, src)
+                    }
+                    if lexer.lookahead() == '\r' || lexer.lookahead() == '\n' {
+                        consume_newline_md(mut s, mut lexer, src)
+                        mark_end_md(s, mut lexer)
+                        lexer.set_result_symbol(TOK_MINUS_METADATA)
+                        return true
+                    }
+                }
+                while lexer.lookahead() != '\n' && lexer.lookahead() != '\r' && !lexer.eof() {
+                    let _ = advance_md(mut s, mut lexer, src)
+                }
+                if lexer.eof() {
+                    break
+                }
+            }
+        }
+        if success {
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_html_block(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8], valid_symbols: [u8]) -> bool {
+    if !(bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_1_START)
+        || bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_1_END)
+        || bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_2_START)
+        || bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_3_START)
+        || bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_4_START)
+        || bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_5_START)
+        || bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_6_START)
+        || bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_7_START))
+    {
+        return false
+    }
+    let _ = advance_md(mut s, mut lexer, src)
+    if lexer.lookahead() == '?' && bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_3_START) {
+        let _ = advance_md(mut s, mut lexer, src)
+        lexer.set_result_symbol(TOK_HTML_BLOCK_3_START)
+        if !s.simulate {
+            push_block(mut s, BLK_ANONYMOUS)
+        }
+        return true
+    }
+    if lexer.lookahead() == '!' {
+        let _ = advance_md(mut s, mut lexer, src)
+        if lexer.lookahead() == '-' {
+            mark_end_md(s, mut lexer)
+            let saved_col = s.column
+            let _ = advance_md(mut s, mut lexer, src)
+            if lexer.lookahead() != '-' || !bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_2_START) {
+                return false
+            }
+            let _ = advance_md(mut s, mut lexer, src)
+            if lexer.lookahead() == '>' || lexer.lookahead() == '-' {
+                s.column = saved_col
+            } else {
+                mark_end_md(s, mut lexer)
+            }
+            lexer.set_result_symbol(TOK_HTML_BLOCK_2_START)
+            if !s.simulate {
+                push_block(mut s, BLK_ANONYMOUS)
+            }
+            return true
+        } else if lexer.lookahead() >= 'A' && lexer.lookahead() <= 'Z' && bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_4_START) {
+            let _ = advance_md(mut s, mut lexer, src)
+            lexer.set_result_symbol(TOK_HTML_BLOCK_4_START)
+            if !s.simulate {
+                push_block(mut s, BLK_ANONYMOUS)
+            }
+            return true
+        } else if lexer.lookahead() == '[' {
+            let cdata = "[CDATA["
+            let ci: u64 = 0u64
+            let matched_cdata = true
+            while ci < 7u64 {
+                if lexer.lookahead() != cdata.byte(ci).to_u32() {
+                    matched_cdata = false
+                    break
+                }
+                let _ = advance_md(mut s, mut lexer, src)
+                ci += 1u64
+            }
+            if matched_cdata && bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_5_START) {
+                lexer.set_result_symbol(TOK_HTML_BLOCK_5_START)
+                if !s.simulate {
+                    push_block(mut s, BLK_ANONYMOUS)
+                }
+                return true
+            }
+        }
+    }
+
+    let starting_slash = lexer.lookahead() == '/'
+    if starting_slash {
+        let _ = advance_md(mut s, mut lexer, src)
+    }
+    let name: [u8; 10] = [0u8; 10]
+    let name_len: u64 = 0u64
+    let too_long = false
+    while is_c_walpha(lexer.lookahead()) {
+        if name_len < 10u64 && !too_long {
+            name[name_len] = to_ascii_lower(lexer.lookahead())
+            name_len += 1u64
+        } else {
+            too_long = true
+        }
+        let _ = advance_md(mut s, mut lexer, src)
+    }
+    if name_len == 0u64 && !too_long {
+        return false
+    }
+    let tag_closed = false
+    if !too_long {
+        let name_slice: [u8] = name[0u64..name_len]
+        let la = lexer.lookahead()
+        let next_valid = la == ' ' || la == '\t' || la == '\n' || la == '\r' || la == '>'
+        if next_valid {
+            if is_html_tag_rule_1(name_slice) {
+                if starting_slash {
+                    if bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_1_END) {
+                        lexer.set_result_symbol(TOK_HTML_BLOCK_1_END)
+                        return true
+                    }
+                } else if bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_1_START) {
+                    lexer.set_result_symbol(TOK_HTML_BLOCK_1_START)
+                    if !s.simulate {
+                        push_block(mut s, BLK_ANONYMOUS)
+                    }
+                    return true
+                }
+            }
+        }
+        if !next_valid && lexer.lookahead() == '/' {
+            let _ = advance_md(mut s, mut lexer, src)
+            if lexer.lookahead() == '>' {
+                let _ = advance_md(mut s, mut lexer, src)
+                tag_closed = true
+            }
+        }
+        if next_valid || tag_closed {
+            if is_html_tag_rule_7(name_slice) && bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_6_START) {
+                lexer.set_result_symbol(TOK_HTML_BLOCK_6_START)
+                if !s.simulate {
+                    push_block(mut s, BLK_ANONYMOUS)
+                }
+                return true
+            }
+        }
+    }
+
+    if !bts_runtime.ext_valid(valid_symbols, TOK_HTML_BLOCK_7_START) {
+        return false
+    }
+
+    if !tag_closed {
+        while is_c_walnum(lexer.lookahead()) || lexer.lookahead() == '-' {
+            let _ = advance_md(mut s, mut lexer, src)
+        }
+        if !starting_slash {
+            let had_ws = false
+            loop {
+                while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+                    had_ws = true
+                    let _ = advance_md(mut s, mut lexer, src)
+                }
+                if lexer.lookahead() == '/' {
+                    let _ = advance_md(mut s, mut lexer, src)
+                    break
+                }
+                if lexer.lookahead() == '>' {
+                    break
+                }
+                if !had_ws {
+                    return false
+                }
+                let la = lexer.lookahead()
+                if !is_c_walpha(la) && la != '_' && la != ':' {
+                    return false
+                }
+                had_ws = false
+                let _ = advance_md(mut s, mut lexer, src)
+                while is_c_walnum(lexer.lookahead())
+                    || lexer.lookahead() == '_'
+                    || lexer.lookahead() == '.'
+                    || lexer.lookahead() == ':'
+                    || lexer.lookahead() == '-'
+                {
+                    let _ = advance_md(mut s, mut lexer, src)
+                }
+                while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+                    had_ws = true
+                    let _ = advance_md(mut s, mut lexer, src)
+                }
+                if lexer.lookahead() == '=' {
+                    let _ = advance_md(mut s, mut lexer, src)
+                    had_ws = false
+                    while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+                        let _ = advance_md(mut s, mut lexer, src)
+                    }
+                    if lexer.lookahead() == '\'' || lexer.lookahead() == '"' {
+                        let delim = lexer.lookahead()
+                        let _ = advance_md(mut s, mut lexer, src)
+                        while lexer.lookahead() != delim && lexer.lookahead() != '\n' && lexer.lookahead() != '\r' && !lexer.eof() {
+                            let _ = advance_md(mut s, mut lexer, src)
+                        }
+                        if lexer.lookahead() != delim {
+                            return false
+                        }
+                        let _ = advance_md(mut s, mut lexer, src)
+                    } else {
+                        let had_one = false
+                        while !lexer.eof() {
+                            let c = lexer.lookahead()
+                            if c == ' ' || c == '\t' || c == '"' || c == '\'' || c == '='
+                                || c == '<' || c == '>' || c == '`' || c == '\n' || c == '\r'
+                            {
+                                break
+                            }
+                            let _ = advance_md(mut s, mut lexer, src)
+                            had_one = true
+                        }
+                        if !had_one {
+                            return false
+                        }
+                    }
+                }
+            }
+        } else {
+            while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+                let _ = advance_md(mut s, mut lexer, src)
+            }
+        }
+        if lexer.lookahead() != '>' {
+            return false
+        }
+        let _ = advance_md(mut s, mut lexer, src)
+    }
+    while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+        let _ = advance_md(mut s, mut lexer, src)
+    }
+    if lexer.lookahead() == '\r' || lexer.lookahead() == '\n' {
+        lexer.set_result_symbol(TOK_HTML_BLOCK_7_START)
+        if !s.simulate {
+            push_block(mut s, BLK_ANONYMOUS)
+        }
+        return true
+    }
+    false
+}
+
+priv fn parse_pipe_table(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    mark_end_md(s, mut lexer)
+    let cell_count: u64 = 0u64
+    let starting_pipe = false
+    let ending_pipe = false
+    if lexer.lookahead() == '|' {
+        starting_pipe = true
+        let _ = advance_md(mut s, mut lexer, src)
+    }
+    while lexer.lookahead() != '\r' && lexer.lookahead() != '\n' && !lexer.eof() {
+        if lexer.lookahead() == '|' {
+            cell_count += 1u64
+            ending_pipe = true
+            let _ = advance_md(mut s, mut lexer, src)
+        } else {
+            if lexer.lookahead() != ' ' && lexer.lookahead() != '\t' {
+                ending_pipe = false
+            }
+            if lexer.lookahead() == '\\' {
+                let _ = advance_md(mut s, mut lexer, src)
+                if is_md_punctuation((lexer.lookahead() & 0xFFu32).to_u8()) {
+                    let _ = advance_md(mut s, mut lexer, src)
+                }
+            } else {
+                let _ = advance_md(mut s, mut lexer, src)
+            }
+        }
+    }
+    if cell_count == 0u64 && !(starting_pipe && ending_pipe) {
+        return false
+    }
+    if !ending_pipe {
+        cell_count += 1u64
+    }
+
+    if lexer.lookahead() == '\n' {
+        let _ = advance_md(mut s, mut lexer, src)
+    } else if lexer.lookahead() == '\r' {
+        let _ = advance_md(mut s, mut lexer, src)
+        if lexer.lookahead() == '\n' {
+            let _ = advance_md(mut s, mut lexer, src)
+        }
+    } else {
+        return false
+    }
+
+    s.indentation = 0u8
+    s.column = 0u8
+    while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+        s.indentation = add_u8(s.indentation, advance_md(mut s, mut lexer, src))
+    }
+    s.simulate = true
+    let matched_temp: u64 = 0u64
+    while matched_temp < s.open_blocks.len() {
+        if match_block(mut s, mut lexer, src, s.open_blocks[matched_temp]) {
+            matched_temp += 1u64
+        } else {
+            return false
+        }
+    }
+
+    let delim_cells: u64 = 0u64
+    if lexer.lookahead() == '|' {
+        let _ = advance_md(mut s, mut lexer, src)
+    }
+    loop {
+        while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+            let _ = advance_md(mut s, mut lexer, src)
+        }
+        if lexer.lookahead() == '|' {
+            delim_cells += 1u64
+            let _ = advance_md(mut s, mut lexer, src)
+            continue
+        }
+        if lexer.lookahead() == ':' {
+            let _ = advance_md(mut s, mut lexer, src)
+            if lexer.lookahead() != '-' {
+                return false
+            }
+        }
+        let had_minus = false
+        while lexer.lookahead() == '-' {
+            had_minus = true
+            let _ = advance_md(mut s, mut lexer, src)
+        }
+        if had_minus {
+            delim_cells += 1u64
+        }
+        if lexer.lookahead() == ':' {
+            if !had_minus {
+                return false
+            }
+            let _ = advance_md(mut s, mut lexer, src)
+        }
+        while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+            let _ = advance_md(mut s, mut lexer, src)
+        }
+        if lexer.lookahead() == '|' {
+            if !had_minus {
+                delim_cells += 1u64
+            }
+            let _ = advance_md(mut s, mut lexer, src)
+            continue
+        }
+        if lexer.lookahead() != '\r' && lexer.lookahead() != '\n' {
+            return false
+        }
+        break
+    }
+
+    if cell_count != delim_cells {
+        return false
+    }
+    lexer.set_result_symbol(TOK_PIPE_TABLE_START)
+    true
+}
+
+priv fn scan_inner(mut s: Scanner, valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    let limited: [u8; 47] = [0u8; 47]
+    let use_limited = s.open_blocks.len() >= MAX_OPEN_BLOCKS
+    if use_limited {
+        let i: u64 = 0u64
+        while i < NUM_TOKEN_TYPES {
+            if bts_runtime.ext_valid(valid_symbols, i.to_u16()) && !opens_block(i.to_u16()) {
+                limited[i] = 1u8
+            }
+            i += 1u64
+        }
+    }
+    let vs: [u8] = if use_limited { limited } else { valid_symbols }
+
+    if bts_runtime.ext_valid(vs, TOK_TRIGGER_ERROR) {
+        lexer.set_result_symbol(TOK_ERROR)
+        return true
+    }
+
+    if bts_runtime.ext_valid(vs, TOK_CLOSE_BLOCK) {
+        s.state = s.state | STATE_CLOSE_BLOCK
+        lexer.set_result_symbol(TOK_CLOSE_BLOCK)
+        return true
+    }
+
+    if lexer.eof() {
+        if bts_runtime.ext_valid(vs, TOK_EOF) {
+            lexer.set_result_symbol(TOK_EOF)
+            return true
+        }
+        if s.open_blocks.len() > 0u64 {
+            lexer.set_result_symbol(TOK_BLOCK_CLOSE)
+            if !s.simulate {
+                pop_block(mut s)
+            }
+            return true
+        }
+        return false
+    }
+
+    if (s.state & STATE_MATCHING) == 0u8 {
+        while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+            s.indentation = add_u8(s.indentation, advance_md(mut s, mut lexer, src))
+        }
+        if bts_runtime.ext_valid(vs, TOK_INDENTED_CHUNK_START) && !bts_runtime.ext_valid(vs, TOK_NO_INDENTED_CHUNK) {
+            if s.indentation >= 4u8 && lexer.lookahead() != '\n' && lexer.lookahead() != '\r' {
+                lexer.set_result_symbol(TOK_INDENTED_CHUNK_START)
+                if !s.simulate {
+                    push_block(mut s, BLK_INDENTED_CODE_BLOCK)
+                }
+                s.indentation = sub_u8(s.indentation, 4u8)
+                return true
+            }
+        }
+
+        let la = lexer.lookahead()
+        if la == '\r' || la == '\n' {
+            if bts_runtime.ext_valid(vs, TOK_BLANK_LINE_START) {
+                lexer.set_result_symbol(TOK_BLANK_LINE_START)
+                return true
+            }
+        } else if la == '`' {
+            return parse_fenced_code_block(mut s, '`', mut lexer, src, vs)
+        } else if la == '~' {
+            return parse_fenced_code_block(mut s, '~', mut lexer, src, vs)
+        } else if la == '*' {
+            return parse_star(mut s, mut lexer, src, vs)
+        } else if la == '_' {
+            return parse_thematic_break_underscore(mut s, mut lexer, src, vs)
+        } else if la == '>' {
+            return parse_block_quote(mut s, mut lexer, src, vs)
+        } else if la == '#' {
+            return parse_atx_heading(mut s, mut lexer, src, vs)
+        } else if la == '=' {
+            return parse_setext_underline(mut s, mut lexer, src, vs)
+        } else if la == '+' {
+            return parse_plus(mut s, mut lexer, src, vs)
+        } else if is_ascii_digit(la) {
+            return parse_ordered_list_marker(mut s, mut lexer, src, vs)
+        } else if la == '-' {
+            return parse_minus(mut s, mut lexer, src, vs)
+        } else if la == '<' {
+            return parse_html_block(mut s, mut lexer, src, vs)
+        }
+
+        if la != '\r' && la != '\n' && bts_runtime.ext_valid(vs, TOK_PIPE_TABLE_START) {
+            return parse_pipe_table(mut s, mut lexer, src)
+        }
+    } else {
+        let partial_success = false
+        while s.matched.to_u64() < s.open_blocks.len() {
+            if s.matched.to_u64() + 1u64 == s.open_blocks.len() && (s.state & STATE_CLOSE_BLOCK) != 0u8 {
+                if !partial_success {
+                    s.state = s.state & (255u8 ^ STATE_CLOSE_BLOCK)
+                }
+                break
+            }
+            if match_block(mut s, mut lexer, src, s.open_blocks[s.matched.to_u64()]) {
+                partial_success = true
+                s.matched = add_u8(s.matched, 1u8)
+            } else {
+                if (s.state & STATE_WAS_SOFT_LINE_BREAK) != 0u8 {
+                    s.state = s.state & (255u8 ^ STATE_MATCHING)
+                }
+                break
+            }
+        }
+        if partial_success {
+            if s.matched.to_u64() == s.open_blocks.len() {
+                s.state = s.state & (255u8 ^ STATE_MATCHING)
+            }
+            lexer.set_result_symbol(TOK_BLOCK_CONTINUATION)
+            return true
+        }
+        if (s.state & STATE_WAS_SOFT_LINE_BREAK) == 0u8 {
+            lexer.set_result_symbol(TOK_BLOCK_CLOSE)
+            pop_block(mut s)
+            if s.matched.to_u64() == s.open_blocks.len() {
+                s.state = s.state & (255u8 ^ STATE_MATCHING)
+            }
+            return true
+        }
+    }
+
+    let v_le = bts_runtime.ext_valid(vs, TOK_LINE_ENDING)
+    let v_sle = bts_runtime.ext_valid(vs, TOK_SOFT_LINE_ENDING)
+    let v_ptle = bts_runtime.ext_valid(vs, TOK_PIPE_TABLE_LINE_ENDING)
+    if (v_le || v_sle || v_ptle) && (lexer.lookahead() == '\n' || lexer.lookahead() == '\r') {
+        consume_newline_md(mut s, mut lexer, src)
+        s.indentation = 0u8
+        s.column = 0u8
+        if (s.state & STATE_CLOSE_BLOCK) == 0u8 && (v_sle || v_ptle) {
+            lexer.mark_end()
+            while lexer.lookahead() == ' ' || lexer.lookahead() == '\t' {
+                s.indentation = add_u8(s.indentation, advance_md(mut s, mut lexer, src))
+            }
+            s.simulate = true
+            let matched_temp = s.matched
+            s.matched = 0u8
+            let one_will_match = false
+            while s.matched.to_u64() < s.open_blocks.len() {
+                if match_block(mut s, mut lexer, src, s.open_blocks[s.matched.to_u64()]) {
+                    s.matched = add_u8(s.matched, 1u8)
+                    one_will_match = true
+                } else {
+                    break
+                }
+            }
+            let all_will_match = s.matched.to_u64() == s.open_blocks.len()
+            let interrupted = if !lexer.eof() {
+                scan_inner(mut s, PARAGRAPH_INTERRUPT_SYMBOLS, mut lexer, src)
+            } else {
+                true
+            }
+            if !interrupted {
+                s.matched = 0u8
+                s.indentation = 0u8
+                s.column = 0u8
+                if one_will_match {
+                    s.state = s.state | STATE_MATCHING
+                } else {
+                    s.state = s.state & (255u8 ^ STATE_MATCHING)
+                }
+                if v_ptle {
+                    if all_will_match {
+                        lexer.set_result_symbol(TOK_PIPE_TABLE_LINE_ENDING)
+                        return true
+                    }
+                } else {
+                    lexer.set_result_symbol(TOK_SOFT_LINE_ENDING)
+                    s.state = s.state | STATE_WAS_SOFT_LINE_BREAK
+                    return true
+                }
+            } else {
+                s.matched = matched_temp
+            }
+            s.indentation = 0u8
+            s.column = 0u8
+        }
+        if v_le {
+            s.matched = 0u8
+            if s.open_blocks.len() > 0u64 {
+                s.state = s.state | STATE_MATCHING
+            } else {
+                s.state = s.state & (255u8 ^ STATE_MATCHING)
+            }
+            s.state = s.state & (255u8 ^ STATE_WAS_SOFT_LINE_BREAK)
+            lexer.set_result_symbol(TOK_LINE_ENDING)
+            return true
+        }
+    }
+
+    false
+}
+
+impl bts_runtime.ExternalScanner for Scanner {
+    fn reset(mut s: Scanner) {
+        s.open_blocks.clear()
+        s.state = 0u8
+        s.matched = 0u8
+        s.indentation = 0u8
+        s.column = 0u8
+        s.fenced_code_block_delimiter_length = 0u8
+        s.simulate = false
+    }
+
+    fn serialize(s: Scanner, mut buf: Vec<u8>) {
+        buf.clear()
+        buf.push(s.state)
+        buf.push(s.matched)
+        buf.push(s.indentation)
+        buf.push(s.column)
+        buf.push(s.fenced_code_block_delimiter_length)
+        let n = if s.open_blocks.len() > MAX_OPEN_BLOCKS { MAX_OPEN_BLOCKS } else { s.open_blocks.len() }
+        let i: u64 = 0u64
+        while i < n {
+            buf.push(s.open_blocks[i])
+            i += 1u64
+        }
+    }
+
+    fn deserialize(mut s: Scanner, bytes: [u8]) {
+        s.open_blocks.clear()
+        s.state = 0u8
+        s.matched = 0u8
+        s.indentation = 0u8
+        s.column = 0u8
+        s.fenced_code_block_delimiter_length = 0u8
+        s.simulate = false
+        if bytes.len() >= 5u64 {
+            s.state = bytes[0u64]
+            s.matched = bytes[1u64]
+            s.indentation = bytes[2u64]
+            s.column = bytes[3u64]
+            s.fenced_code_block_delimiter_length = bytes[4u64]
+            let i: u64 = 5u64
+            while i < bytes.len() {
+                s.open_blocks.push(bytes[i])
+                i += 1u64
+            }
+        }
+    }
+
+    fn scan(mut s: Scanner, valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+        s.simulate = false
+        scan_inner(mut s, valid_symbols, mut lexer, src)
+    }
+}

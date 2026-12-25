@@ -1,0 +1,213 @@
+/// End-to-end tests for `pkg/bts_wave1` (`REQ-20`): all 11 Wave 1 languages registered,
+/// highlighted, folded, and incrementally reparsed through `bts_core.LanguageRegistry`.
+namespace bts_wave1
+
+test "register_wave1 registers all 11 Wave 1 languages lazily" {
+    let reg = new_wave1_registry()
+    assert reg.bundle_count() == WAVE1_LANGUAGE_COUNT
+    assert reg.has_bundle("blood")
+    assert reg.has_bundle("typescript")
+    assert reg.has_bundle("tsx")
+    assert reg.has_bundle("javascript")
+    assert reg.has_bundle("json")
+    assert reg.has_bundle("css")
+    assert reg.has_bundle("html")
+    assert reg.has_bundle("markdown")
+    assert reg.has_bundle("markdown_inline")
+    assert reg.has_bundle("rust")
+    assert reg.has_bundle("wgsl")
+
+    // Verify path lookups resolve to Wave 1 Tree-sitter bundles
+    assert reg.bundle_for("Card.meta.tsx") is .Some(_)
+    assert reg.bundle_for("shader.wgsl") is .Some(_)
+    assert reg.bundle_for("src/main.blood") is .Some(_)
+    assert reg.bundle_for("index.d.ts") is .Some(_)
+    assert reg.bundle_for("component.jsx") is .Some(_)
+    assert reg.bundle_for("package.json") is .Some(_)
+    assert reg.bundle_for("theme.css") is .Some(_)
+    assert reg.bundle_for("index.html") is .Some(_)
+    assert reg.bundle_for("README.md") is .Some(_)
+    assert reg.bundle_for("lib.rs") is .Some(_)
+    assert reg.bundle_for("markdown_inline") is .Some(_)
+}
+
+priv fn check_highlight_and_fold(
+    reg: bts_core.LanguageRegistry,
+    path: str,
+    sample: str,
+    expect_folds: bool,
+) fails { bts_runtime.BadTable, bts_runtime.BadQuery } {
+    let hl = reg.highlighter_for(path)?
+    assert hl.kind() == bts_core.HighlighterKind.TreeSitter
+    let out: Vec<bts_core.LineHighlights> = []
+    let done = hl.highlight_range(sample, 0u32, 64u32, 0u32, mut out)
+    assert done
+    let spans: u64 = 0u64
+    for lh in out {
+        spans += lh.spans.len()
+    }
+    assert spans > 0u64
+
+    let .Some(b) = reg.bundle_for(path) else {
+        assert false
+        return
+    }
+    let lang = b.load_language()?
+    let p = bts_runtime.parser_new()
+    let bytes: [u8] = sample
+    let tree = b.parse_fresh(mut p, lang, bytes)
+    let folds = bts_core.extract_folds(b, lang, tree, sample)?
+    if expect_folds {
+        assert folds.len() > 0u64
+    }
+}
+
+test "wave1 end-to-end highlight and fold across all 11 studio and core fixtures" {
+    let reg = new_wave1_registry()
+
+    check_highlight_and_fold(
+        reg,
+        "Card.meta.tsx",
+        r#"export function Card({ title }: { title: string }) {
+  return <div className="card">{title}</div>
+}
+"#,
+        true,
+    )?
+    check_highlight_and_fold(
+        reg,
+        "service.ts",
+        r#"export interface Item {
+  id: number
+}
+export function getId(x: Item): number {
+  return x.id
+}
+"#,
+        true,
+    )?
+    check_highlight_and_fold(
+        reg,
+        "app.js",
+        r#"function add(a, b) {
+  return a + b
+}
+"#,
+        true,
+    )?
+    check_highlight_and_fold(
+        reg,
+        "shader.wgsl",
+        r#"/* outer /* inner */ */
+fn vs() -> f32 {
+  return 1.0;
+}
+"#,
+        true,
+    )?
+    check_highlight_and_fold(
+        reg,
+        "mod.blood",
+        r#"namespace demo
+pub fn run(x: u64) -> u64 {
+  x + 1
+}
+"#,
+        true,
+    )?
+    check_highlight_and_fold(
+        reg,
+        "tinto.json",
+        r#"{
+  "name": "tinto",
+  "items": [1, 2]
+}
+"#,
+        true,
+    )?
+    check_highlight_and_fold(
+        reg,
+        "theme.css",
+        r#".card:hover {
+  color: #fff;
+}
+"#,
+        true,
+    )?
+    check_highlight_and_fold(
+        reg,
+        "index.html",
+        r#"<div>
+  <p>Hello</p>
+</div>
+"#,
+        true,
+    )?
+    check_highlight_and_fold(
+        reg,
+        "guide.md",
+        r#"# Heading
+
+```rust
+fn main() {}
+```
+"#,
+        true,
+    )?
+    check_highlight_and_fold(
+        reg,
+        "markdown_inline",
+        r#"Hello *bold* and `code` and [link](https://tinto.dev)
+"#,
+        false,
+    )?
+    check_highlight_and_fold(
+        reg,
+        "lib.rs",
+        r#"pub fn double(x: u32) -> u32 {
+  x * 2
+}
+"#,
+        true,
+    )?
+}
+
+test "wave1 incremental Highlighter edit updates spans cleanly on TSX and Markdown" {
+    let reg = new_wave1_registry()
+
+    // TSX incremental edit
+    let hl_tsx = reg.highlighter_for("Card.meta.tsx")?
+    let tsx1 = "export function A() {\n  return <p>1</p>\n}\n"
+    let tsx2 = "export function A() {\n  return <p>42</p>\n}\n"
+    let out1: Vec<bts_core.LineHighlights> = []
+    assert hl_tsx.highlight_range(tsx1, 0u32, 10u32, 0u32, mut out1)
+    hl_tsx.edited(bts_core.TextEdit {
+        start_byte: 34u32,
+        old_end_byte: 35u32,
+        new_end_byte: 36u32,
+        start: bts_core.TextPoint { row: 1u32, col: 12u32 },
+        old_end: bts_core.TextPoint { row: 1u32, col: 13u32 },
+        new_end: bts_core.TextPoint { row: 1u32, col: 14u32 },
+    })
+    let out2: Vec<bts_core.LineHighlights> = []
+    assert hl_tsx.highlight_range(tsx2, 0u32, 10u32, 0u32, mut out2)
+    assert out2.len() == 3u64
+
+    // Markdown incremental edit
+    let hl_md = reg.highlighter_for("doc.md")?
+    let md1 = "# One\n\n> a\n"
+    let md2 = "# Two\n\n> a\n"
+    let mout1: Vec<bts_core.LineHighlights> = []
+    assert hl_md.highlight_range(md1, 0u32, 10u32, 0u32, mut mout1)
+    hl_md.edited(bts_core.TextEdit {
+        start_byte: 2u32,
+        old_end_byte: 5u32,
+        new_end_byte: 5u32,
+        start: bts_core.TextPoint { row: 0u32, col: 2u32 },
+        old_end: bts_core.TextPoint { row: 0u32, col: 5u32 },
+        new_end: bts_core.TextPoint { row: 0u32, col: 5u32 },
+    })
+    let mout2: Vec<bts_core.LineHighlights> = []
+    assert hl_md.highlight_range(md2, 0u32, 10u32, 0u32, mut mout2)
+    assert mout2.len() == 3u64
+}

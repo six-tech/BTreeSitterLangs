@@ -1,0 +1,28 @@
+/// Bundled MIT `highlights.scm` and `folds.scm` queries for `json`.
+namespace bts_lang_json
+
+/// Syntax highlight query (`highlights.scm`).
+pub const HIGHLIGHTS_SCM: str = r#"(pair
+  key: (_) @string.special.key)
+
+(string) @string
+
+(number) @number
+
+[
+  (null)
+  (true)
+  (false)
+] @constant.builtin
+
+(escape_sequence) @escape
+
+(comment) @comment
+"#
+
+/// Code folding query (`folds.scm`).
+pub const FOLDS_SCM: str = r#"[
+  (object)
+  (array)
+] @fold
+"#

@@ -1,0 +1,248 @@
+/// Pure-Blood (`caps: []`) stateful external scanner for Markdown Inline
+/// (`tree-sitter-grammars/tree-sitter-markdown @ v0.5.4`, ABI 15, 15 ext tokens).
+namespace bts_lang_markdown_inline
+
+priv const TOK_ERROR: u16 = 0u16
+priv const TOK_TRIGGER_ERROR: u16 = 1u16
+priv const TOK_CODE_SPAN_START: u16 = 2u16
+priv const TOK_CODE_SPAN_CLOSE: u16 = 3u16
+priv const TOK_EMPHASIS_OPEN_STAR: u16 = 4u16
+priv const TOK_EMPHASIS_OPEN_UNDERSCORE: u16 = 5u16
+priv const TOK_EMPHASIS_CLOSE_STAR: u16 = 6u16
+priv const TOK_EMPHASIS_CLOSE_UNDERSCORE: u16 = 7u16
+priv const TOK_LAST_TOKEN_WHITESPACE: u16 = 8u16
+priv const TOK_LAST_TOKEN_PUNCTUATION: u16 = 9u16
+priv const TOK_STRIKETHROUGH_OPEN: u16 = 10u16
+priv const TOK_STRIKETHROUGH_CLOSE: u16 = 11u16
+priv const TOK_LATEX_SPAN_START: u16 = 12u16
+priv const TOK_LATEX_SPAN_CLOSE: u16 = 13u16
+priv const TOK_UNCLOSED_SPAN: u16 = 14u16
+
+priv const STATE_EMPHASIS_DELIMITER_IS_OPEN: u8 = 4u8
+
+@inline(always)
+priv fn is_md_punctuation(c: u32) -> bool {
+    (c >= '!' && c <= '/') || (c >= ':' && c <= '@') || (c >= '[' && c <= '`') || (c >= '{' && c <= '~')
+}
+
+@overflow(wrap)
+priv fn inc_u8(v: u8) -> u8 {
+    v + 1u8
+}
+
+@overflow(wrap)
+priv fn dec_u8(v: u8) -> u8 {
+    v - 1u8
+}
+
+priv fn parse_leaf_delimiter(
+    mut lexer: bts_runtime.ExtLexer,
+    src: [u8],
+    mut delim_len: u8,
+    valid_symbols: [u8],
+    delim: u32,
+    open_tok: u16,
+    close_tok: u16,
+) -> bool {
+    let level: u8 = 0u8
+    while lexer.lookahead() == delim {
+        lexer.advance(src, false)
+        level = inc_u8(level)
+    }
+    lexer.mark_end()
+    if level == delim_len && bts_runtime.ext_valid(valid_symbols, close_tok) {
+        delim_len = 0u8
+        lexer.set_result_symbol(close_tok)
+        return true
+    }
+    if bts_runtime.ext_valid(valid_symbols, open_tok) {
+        let close_level: u64 = 0u64
+        while !lexer.eof() {
+            if lexer.lookahead() == delim {
+                close_level += 1u64
+            } else {
+                if close_level == level.to_u64() {
+                    break
+                }
+                close_level = 0u64
+            }
+            lexer.advance(src, false)
+        }
+        if close_level == level.to_u64() {
+            delim_len = level
+            lexer.set_result_symbol(open_tok)
+            return true
+        }
+        if bts_runtime.ext_valid(valid_symbols, TOK_UNCLOSED_SPAN) {
+            lexer.set_result_symbol(TOK_UNCLOSED_SPAN)
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_emphasis_delim(
+    mut s: Scanner,
+    mut lexer: bts_runtime.ExtLexer,
+    src: [u8],
+    valid_symbols: [u8],
+    delim: u32,
+    open_tok: u16,
+    close_tok: u16,
+) -> bool {
+    lexer.advance(src, false)
+    if s.num_emphasis_delimiters_left > 0u8 {
+        if (s.state & STATE_EMPHASIS_DELIMITER_IS_OPEN) != 0u8 && bts_runtime.ext_valid(valid_symbols, open_tok) {
+            s.state = s.state & (255u8 ^ STATE_EMPHASIS_DELIMITER_IS_OPEN)
+            lexer.set_result_symbol(open_tok)
+            s.num_emphasis_delimiters_left = dec_u8(s.num_emphasis_delimiters_left)
+            return true
+        }
+        if bts_runtime.ext_valid(valid_symbols, close_tok) {
+            lexer.set_result_symbol(close_tok)
+            s.num_emphasis_delimiters_left = dec_u8(s.num_emphasis_delimiters_left)
+            return true
+        }
+    }
+    lexer.mark_end()
+    let count: u8 = 1u8
+    while lexer.lookahead() == delim {
+        count = inc_u8(count)
+        lexer.advance(src, false)
+    }
+    let la = lexer.lookahead()
+    let line_end = la == '\n' || la == '\r' || lexer.eof()
+    let v_open = bts_runtime.ext_valid(valid_symbols, open_tok)
+    let v_close = bts_runtime.ext_valid(valid_symbols, close_tok)
+    if v_open || v_close {
+        s.num_emphasis_delimiters_left = dec_u8(count)
+        let next_ws = line_end || la == ' ' || la == '\t'
+        let next_punct = is_md_punctuation(la)
+        let last_ws = bts_runtime.ext_valid(valid_symbols, TOK_LAST_TOKEN_WHITESPACE)
+        let last_punct = bts_runtime.ext_valid(valid_symbols, TOK_LAST_TOKEN_PUNCTUATION)
+        if v_close && !last_ws && (!last_punct || next_punct || next_ws) {
+            s.state = s.state & (255u8 ^ STATE_EMPHASIS_DELIMITER_IS_OPEN)
+            lexer.set_result_symbol(close_tok)
+            return true
+        }
+        if !next_ws && (!next_punct || last_punct || last_ws) {
+            s.state = s.state | STATE_EMPHASIS_DELIMITER_IS_OPEN
+            lexer.set_result_symbol(open_tok)
+            return true
+        }
+    }
+    false
+}
+
+/// Stateful pure-Blood `ExternalScanner` for Markdown Inline (4-byte deterministic GLR state).
+@derive(Copy, std.Eq, std.Show)
+pub struct Scanner {
+    priv state: u8
+    priv code_span_delimiter_length: u8
+    priv latex_span_delimiter_length: u8
+    priv num_emphasis_delimiters_left: u8
+}
+
+/// Construct a new Markdown Inline external scanner.
+pub fn Scanner.new() -> Scanner {
+    Scanner {
+        state: 0u8,
+        code_span_delimiter_length: 0u8,
+        latex_span_delimiter_length: 0u8,
+        num_emphasis_delimiters_left: 0u8,
+    }
+}
+
+impl bts_runtime.ExternalScanner for Scanner {
+    fn reset(mut s: Scanner) {
+        s.state = 0u8
+        s.code_span_delimiter_length = 0u8
+        s.latex_span_delimiter_length = 0u8
+        s.num_emphasis_delimiters_left = 0u8
+    }
+
+    fn serialize(s: Scanner, mut buf: Vec<u8>) {
+        buf.clear()
+        buf.push(s.state)
+        buf.push(s.code_span_delimiter_length)
+        buf.push(s.latex_span_delimiter_length)
+        buf.push(s.num_emphasis_delimiters_left)
+    }
+
+    fn deserialize(mut s: Scanner, bytes: [u8]) {
+        s.state = 0u8
+        s.code_span_delimiter_length = 0u8
+        s.latex_span_delimiter_length = 0u8
+        s.num_emphasis_delimiters_left = 0u8
+        if bytes.len() >= 4u64 {
+            s.state = bytes[0u64]
+            s.code_span_delimiter_length = bytes[1u64]
+            s.latex_span_delimiter_length = bytes[2u64]
+            s.num_emphasis_delimiters_left = bytes[3u64]
+        }
+    }
+
+    fn scan(mut s: Scanner, valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+        if bts_runtime.ext_valid(valid_symbols, TOK_TRIGGER_ERROR) {
+            lexer.set_result_symbol(TOK_ERROR)
+            return true
+        }
+        let la = lexer.lookahead()
+        if la == '`' {
+            return parse_leaf_delimiter(
+                mut lexer,
+                src,
+                mut s.code_span_delimiter_length,
+                valid_symbols,
+                '`',
+                TOK_CODE_SPAN_START,
+                TOK_CODE_SPAN_CLOSE,
+            )
+        }
+        if la == '$' {
+            return parse_leaf_delimiter(
+                mut lexer,
+                src,
+                mut s.latex_span_delimiter_length,
+                valid_symbols,
+                '$',
+                TOK_LATEX_SPAN_START,
+                TOK_LATEX_SPAN_CLOSE,
+            )
+        }
+        if la == '*' {
+            return parse_emphasis_delim(
+                mut s,
+                mut lexer,
+                src,
+                valid_symbols,
+                '*',
+                TOK_EMPHASIS_OPEN_STAR,
+                TOK_EMPHASIS_CLOSE_STAR,
+            )
+        }
+        if la == '_' {
+            return parse_emphasis_delim(
+                mut s,
+                mut lexer,
+                src,
+                valid_symbols,
+                '_',
+                TOK_EMPHASIS_OPEN_UNDERSCORE,
+                TOK_EMPHASIS_CLOSE_UNDERSCORE,
+            )
+        }
+        if la == '~' {
+            return parse_emphasis_delim(
+                mut s,
+                mut lexer,
+                src,
+                valid_symbols,
+                '~',
+                TOK_STRIKETHROUGH_OPEN,
+                TOK_STRIKETHROUGH_CLOSE,
+            )
+        }
+        false
+    }
+}

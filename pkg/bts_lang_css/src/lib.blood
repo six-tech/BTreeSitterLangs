@@ -1,0 +1,55 @@
+/// Pure-Blood (`caps: []`) Tree-sitter CSS language bundle (`tree-sitter/tree-sitter-css @ v0.25.0`, ABI 15).
+namespace bts_lang_css
+
+priv fn css_parse_fresh_into(mut p: bts_runtime.Parser, mut tree: bts_runtime.Tree, lang: bts_runtime.Language, src: [u8]) {
+    let sc = Scanner.new()
+    bts_runtime.parse_fresh_into(mut p, mut tree, lang, mut sc, src)
+}
+
+priv fn css_parse_incremental(
+    mut p: bts_runtime.Parser,
+    mut tree: bts_runtime.Tree,
+    lang: bts_runtime.Language,
+    src: [u8],
+    edited_root: u32,
+    live_hint: u64,
+) {
+    let sc = Scanner.new()
+    bts_runtime.parse_incremental(mut p, mut tree, lang, mut sc, src, edited_root, live_hint)
+}
+
+priv fn css_parse_incremental_from(
+    mut p: bts_runtime.Parser,
+    mut tree: bts_runtime.Tree,
+    lang: bts_runtime.Language,
+    src: [u8],
+    edited_root: u32,
+) -> u32 {
+    let sc = Scanner.new()
+    bts_runtime.parse_incremental_from(mut p, mut tree, lang, mut sc, src, edited_root)
+}
+
+/// Return the lazy `bts_core.LanguageBundle` for CSS.
+pub fn bundle() -> bts_core.LanguageBundle {
+    bts_core.LanguageBundle.new(
+        bts_core.LanguageAssets {
+            id: LANG_NAME,
+            table_zstd_b64: TABLE_ZSTD_B64,
+            highlights_scm: HIGHLIGHTS_SCM,
+            folds_scm: FOLDS_SCM,
+        },
+        css_parse_fresh_into,
+        css_parse_incremental,
+        css_parse_incremental_from,
+    )
+}
+
+/// Decompress and load the CSS `bts_runtime.Language`.
+pub fn language() -> bts_runtime.Language fails { bts_runtime.BadTable } {
+    bts_runtime.load_language_bstb(TABLE_ZSTD_B64)?
+}
+
+/// Register the CSS bundle into `reg`.
+pub fn register(mut reg: bts_core.LanguageRegistry) {
+    reg.register(bundle())
+}

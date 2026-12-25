@@ -1,0 +1,142 @@
+/// Byte-for-byte upstream `libtree-sitter` parity, incremental edit, highlight, and fold tests for `wgsl`.
+namespace bts_lang_wgsl
+
+priv fn wgsl_sexp(src: str) -> str fails { bts_runtime.BadTable } {
+    let lang = language()?
+    let b = bundle()
+    let p = bts_runtime.parser_new()
+    let bytes: [u8] = src
+    let tree = b.parse_fresh(mut p, lang, bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    out.to_str() ?? ""
+}
+
+test "wgsl golden S-exp parity (compute.wgsl)" {
+    let src = r#"@compute @workgroup_size(64)
+fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let idx = gid.x;
+    switch (idx) {
+        case 0u: { return; }
+        default: { return; }
+    }
+}
+"#
+    let expected = r#"(source_file (function_declaration (attribute (identifier)) (attribute (identifier) (int_literal)) name: (identifier) parameters: (parameter_list (parameter (attribute (identifier) (identifier)) (variable_identifier_declaration name: (identifier) type: (type_declaration (type_declaration))))) body: (compound_statement (variable_statement (identifier) (composite_value_decomposition_expression value: (identifier) accessor: (identifier))) (switch_statement (parenthesized_expression (identifier)) (switch_body (case_selectors (const_literal (int_literal))) (case_compound_statement (return_statement))) (switch_body (case_compound_statement (return_statement)))))))"#
+    let actual = wgsl_sexp(src)?
+    assert actual == expected
+}
+
+test "wgsl golden S-exp parity (shader.wgsl)" {
+    let src = r#"/* outer /* nested block comment */ still outer */
+struct Uniforms {
+    mvp: mat4x4<f32>,
+    time: f32,
+};
+
+@group(0) @binding(0)
+var<uniform> u: Uniforms;
+
+// Vertex shader entry
+@vertex
+fn vs_main(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> {
+    var acc: f32 = 0.0;
+    for (var i: i32 = 0; i < 4; i++) {
+        if (i == 2) {
+            acc = acc + 1.0;
+        }
+    }
+    return u.mvp * vec4<f32>(pos, 1.0);
+}
+"#
+    let expected = r#"(source_file (block_comment) (struct_declaration name: (identifier) (struct_member (variable_identifier_declaration name: (identifier) type: (type_declaration (type_declaration)))) (struct_member (variable_identifier_declaration name: (identifier) type: (type_declaration)))) (global_variable_declaration (attribute (identifier) (int_literal)) (attribute (identifier) (int_literal)) (variable_declaration (variable_qualifier (address_space)) (variable_identifier_declaration name: (identifier) type: (type_declaration (identifier))))) (line_comment) (function_declaration (attribute (identifier)) name: (identifier) parameters: (parameter_list (parameter (attribute (identifier) (int_literal)) (variable_identifier_declaration name: (identifier) type: (type_declaration (type_declaration))))) type: (function_return_type_declaration (attribute (identifier) (identifier)) (type_declaration (type_declaration))) body: (compound_statement (variable_statement (variable_declaration (variable_identifier_declaration name: (identifier) type: (type_declaration))) (const_literal (float_literal))) (for_statement (for_header (variable_statement (variable_declaration (variable_identifier_declaration name: (identifier) type: (type_declaration))) (const_literal (int_literal))) (binary_expression left: (identifier) right: (const_literal (int_literal))) (increment_statement (lhs_expression (identifier)))) (compound_statement (if_statement condition: (parenthesized_expression (binary_expression left: (identifier) right: (const_literal (int_literal)))) consequence: (compound_statement (assignment_statement left: (lhs_expression (identifier)) right: (binary_expression left: (identifier) right: (const_literal (float_literal)))))))) (return_statement (binary_expression left: (composite_value_decomposition_expression value: (identifier) accessor: (identifier)) right: (type_constructor_or_function_call_expression (type_declaration (type_declaration)) (argument_list_expression (identifier) (const_literal (float_literal)))))))))"#
+    let actual = wgsl_sexp(src)?
+    assert actual == expected
+}
+
+test "wgsl incremental edit parity matches fresh parse" {
+    let lang = language()?
+    let b = bundle()
+    let src_old = r#"struct U {
+  x: f32,
+};
+fn f() -> f32 {
+  return 1.0;
+}
+"#
+    let src_new = r#"struct U {
+  x: f32,
+};
+fn f() -> f32 {
+  retu2.51.0;
+}
+"#
+    let old_bytes: [u8] = src_old
+    let new_bytes: [u8] = src_new
+
+    let p = bts_runtime.parser_new()
+    let tree = b.parse_fresh(mut p, lang, old_bytes)
+    let edit = bts_runtime.InputEdit {
+        start_byte: 46u32,
+        old_end_byte: 49u32,
+        new_end_byte: 49u32,
+        start_point: bts_runtime.Point { row: 4u32, col: 6u32 },
+        old_end_point: bts_runtime.Point { row: 4u32, col: 9u32 },
+        new_end_point: bts_runtime.Point { row: 4u32, col: 9u32 },
+    }
+    let edited_root = bts_runtime.parser_apply_edit(mut p, mut tree, edit)
+    let inc_root = b.parse_incremental_from(mut p, mut tree, lang, new_bytes, edited_root)
+    let inc_out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp_root(tree, inc_root, lang, mut inc_out)
+    let inc_sexp = inc_out.to_str() ?? ""
+
+    let p2 = bts_runtime.parser_new()
+    let fresh_tree = b.parse_fresh(mut p2, lang, new_bytes)
+    let fresh_out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(fresh_tree, lang, mut fresh_out)
+    let fresh_sexp = fresh_out.to_str() ?? ""
+    assert inc_sexp == fresh_sexp
+
+    // Also verify in-place parse_incremental round-trip
+    let p3 = bts_runtime.parser_new()
+    let tree3 = b.parse_fresh(mut p3, lang, old_bytes)
+    let er3 = bts_runtime.parser_apply_edit(mut p3, mut tree3, edit)
+    b.parse_incremental(mut p3, mut tree3, lang, new_bytes, er3, new_bytes.len() + 64u64)
+    let out3 = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree3, lang, mut out3)
+    assert (out3.to_str() ?? "") == fresh_sexp
+}
+
+test "wgsl highlights and folds produce valid spans" {
+    let b = bundle()
+    let lang = language()?
+    let sample = r#"@compute @workgroup_size(64)
+fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let idx = gid.x;
+    switch (idx) {
+        case 0u: { return; }
+        default: { return; }
+    }
+}
+"#
+    let hl = bts_core.Highlighter.from_bundle(b)?
+    let lines: Vec<bts_core.LineHighlights> = []
+    let done = hl.highlight_range(sample, 0u32, 100u32, 0u32, mut lines)
+    assert done
+    assert lines.len() > 0u64
+    let total_spans: u64 = 0u64
+    for lh in lines {
+        total_spans += lh.spans.len()
+    }
+    assert total_spans > 0u64
+
+    // Compile and run folds.scm cleanly
+    let p = bts_runtime.parser_new()
+    let bytes: [u8] = sample
+    let tree = b.parse_fresh(mut p, lang, bytes)
+    let folds = bts_core.extract_folds(b, lang, tree, sample)?
+    assert folds.len() > 0u64
+    for f in folds {
+        assert f.start_line < f.end_line
+    }
+}

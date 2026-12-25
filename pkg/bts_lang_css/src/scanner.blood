@@ -1,0 +1,108 @@
+/// Pure-Blood (`caps: []`) external scanner for CSS (`tree-sitter/tree-sitter-css @ v0.25.0`, ABI 15, 3 ext tokens).
+namespace bts_lang_css
+
+priv const TOK_DESCENDANT_OP: u16 = 0u16
+priv const TOK_PSEUDO_CLASS_SELECTOR_COLON: u16 = 1u16
+priv const TOK_ERROR_RECOVERY: u16 = 2u16
+
+@inline(always)
+priv fn is_c_wspace(c: u32) -> bool {
+    c == 32u32 || (c >= 9u32 && c <= 13u32)
+}
+
+@inline(always)
+priv fn is_c_walnum(c: u32) -> bool {
+    (c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32)
+}
+
+/// Stateless pure-Blood `ExternalScanner` for CSS.
+@derive(Copy, std.Eq, std.Show)
+pub struct Scanner {}
+
+/// Construct a new CSS external scanner.
+pub fn Scanner.new() -> Scanner {
+    Scanner {}
+}
+
+impl bts_runtime.ExternalScanner for Scanner {
+    fn reset(mut _s: Scanner) {}
+
+    fn serialize(_s: Scanner, mut buf: Vec<u8>) {
+        buf.clear()
+    }
+
+    fn deserialize(mut _s: Scanner, _bytes: [u8]) {}
+
+    fn scan(mut _s: Scanner, valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+        if bts_runtime.ext_valid(valid_symbols, TOK_ERROR_RECOVERY) {
+            return false
+        }
+
+        if is_c_wspace(lexer.lookahead()) && bts_runtime.ext_valid(valid_symbols, TOK_DESCENDANT_OP) {
+            lexer.set_result_symbol(TOK_DESCENDANT_OP)
+            lexer.advance(src, true)
+            while is_c_wspace(lexer.lookahead()) {
+                lexer.advance(src, true)
+            }
+            lexer.mark_end()
+
+            let la = lexer.lookahead()
+            if la == '#' || la == '.' || la == '[' || la == '-' || la == '*' || is_c_walnum(la) {
+                return true
+            }
+
+            if la == ':' {
+                lexer.advance(src, false)
+                if is_c_wspace(lexer.lookahead()) {
+                    return false
+                }
+                loop {
+                    let c = lexer.lookahead()
+                    if c == ';' || c == '}' || lexer.eof() {
+                        return false
+                    }
+                    if c == '{' {
+                        return true
+                    }
+                    lexer.advance(src, false)
+                }
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_PSEUDO_CLASS_SELECTOR_COLON) {
+            while is_c_wspace(lexer.lookahead()) {
+                lexer.advance(src, true)
+            }
+            if lexer.lookahead() == ':' {
+                lexer.advance(src, false)
+                if lexer.lookahead() == ':' {
+                    return false
+                }
+                lexer.mark_end()
+                lexer.set_result_symbol(TOK_PSEUDO_CLASS_SELECTOR_COLON)
+
+                let in_comment = false
+                while lexer.lookahead() != ';' && lexer.lookahead() != '}' && !lexer.eof() {
+                    lexer.advance(src, false)
+                    if lexer.lookahead() == '{' && !in_comment {
+                        return true
+                    }
+                    if lexer.lookahead() == '/' && !in_comment {
+                        lexer.advance(src, false)
+                        if lexer.lookahead() == '*' {
+                            in_comment = true
+                        }
+                    } else if lexer.lookahead() == '*' && in_comment {
+                        lexer.advance(src, false)
+                        if lexer.lookahead() == '/' {
+                            in_comment = false
+                        }
+                    }
+                }
+                return lexer.eof()
+            }
+        }
+
+        false
+    }
+}

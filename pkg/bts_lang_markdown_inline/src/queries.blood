@@ -1,0 +1,78 @@
+/// Bundled MIT `highlights.scm` and `folds.scm` queries for `markdown_inline`.
+namespace bts_lang_markdown_inline
+
+/// Syntax highlight query (`highlights.scm`).
+pub const HIGHLIGHTS_SCM: str = r#"; From nvim-treesitter/nvim-treesitter
+[
+  (code_span)
+  (link_title)
+] @text.literal
+
+[
+  (emphasis_delimiter)
+  (code_span_delimiter)
+] @punctuation.delimiter
+
+(emphasis) @text.emphasis
+
+(strong_emphasis) @text.strong
+
+[
+  (link_destination)
+  (uri_autolink)
+] @text.uri
+
+[
+  (link_label)
+  (link_text)
+  (image_description)
+] @text.reference
+
+[
+  (backslash_escape)
+  (hard_line_break)
+] @string.escape
+
+(image
+  [
+    "!"
+    "["
+    "]"
+    "("
+    ")"
+  ] @punctuation.delimiter)
+
+(inline_link
+  [
+    "["
+    "]"
+    "("
+    ")"
+  ] @punctuation.delimiter)
+
+(shortcut_link
+  [
+    "["
+    "]"
+  ] @punctuation.delimiter)
+
+; NOTE: extension not enabled by default
+; (wiki_link ["[" "|" "]"] @punctuation.delimiter)
+
+; Standard Tree-sitter markup scopes for bts_core.from_scope
+(code_span) @string
+(link_destination) @string
+(uri_autolink) @string
+(link_text) @title
+(emphasis) @keyword
+(strong_emphasis) @keyword
+"#
+
+/// Code folding query (`folds.scm`).
+pub const FOLDS_SCM: str = r#"[
+  (code_span)
+  (emphasis)
+  (strong_emphasis)
+  (inline_link)
+] @fold
+"#

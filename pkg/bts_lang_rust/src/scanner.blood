@@ -1,0 +1,359 @@
+/// Pure-Blood (`caps: []`) stateful external scanner for Rust (`tree-sitter/tree-sitter-rust @ v0.24.2`, ABI 15, 11 ext tokens).
+namespace bts_lang_rust
+
+priv const TOK_STRING_CONTENT: u16 = 0u16
+priv const TOK_STRING_CLOSE: u16 = 1u16
+priv const TOK_RAW_STRING_LITERAL_START: u16 = 2u16
+priv const TOK_RAW_STRING_LITERAL_CONTENT: u16 = 3u16
+priv const TOK_RAW_STRING_LITERAL_END: u16 = 4u16
+priv const TOK_FLOAT_LITERAL: u16 = 5u16
+priv const TOK_BLOCK_OUTER_DOC_MARKER: u16 = 6u16
+priv const TOK_BLOCK_INNER_DOC_MARKER: u16 = 7u16
+priv const TOK_BLOCK_COMMENT_CONTENT: u16 = 8u16
+priv const TOK_LINE_DOC_CONTENT: u16 = 9u16
+priv const TOK_ERROR_SENTINEL: u16 = 10u16
+
+@inline(always)
+priv fn is_c_wspace(c: u32) -> bool {
+    c == 32u32 || (c >= 9u32 && c <= 13u32)
+}
+
+@inline(always)
+priv fn is_c_wdigit(c: u32) -> bool {
+    c >= 48u32 && c <= 57u32
+}
+
+@inline(always)
+priv fn is_c_walpha(c: u32) -> bool {
+    (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32)
+}
+
+@inline(always)
+priv fn is_num_char(c: u32) -> bool {
+    c == '_' || is_c_wdigit(c)
+}
+
+priv fn process_string(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    let has_content = false
+    loop {
+        if lexer.lookahead() == '"' || lexer.lookahead() == '\\' {
+            break
+        }
+        if lexer.eof() {
+            return false
+        }
+        has_content = true
+        lexer.advance(src, false)
+    }
+    lexer.set_result_symbol(TOK_STRING_CONTENT)
+    lexer.mark_end()
+    has_content
+}
+
+@overflow(wrap)
+priv fn scan_raw_string_start(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    if lexer.lookahead() == 'b' || lexer.lookahead() == 'c' {
+        lexer.advance(src, false)
+    }
+    if lexer.lookahead() != 'r' {
+        return false
+    }
+    lexer.advance(src, false)
+
+    let hashes: u8 = 0u8
+    while lexer.lookahead() == '#' {
+        lexer.advance(src, false)
+        hashes += 1u8
+    }
+
+    if lexer.lookahead() != '"' {
+        return false
+    }
+    lexer.advance(src, false)
+    s.opening_hash_count = hashes
+    lexer.set_result_symbol(TOK_RAW_STRING_LITERAL_START)
+    true
+}
+
+priv fn scan_raw_string_content(s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    loop {
+        if lexer.eof() {
+            return false
+        }
+        if lexer.lookahead() == '"' {
+            lexer.mark_end()
+            lexer.advance(src, false)
+            let hash_count: u32 = 0u32
+            let target = s.opening_hash_count.to_u32()
+            while lexer.lookahead() == '#' && hash_count < target {
+                lexer.advance(src, false)
+                hash_count += 1u32
+            }
+            if hash_count == target {
+                lexer.set_result_symbol(TOK_RAW_STRING_LITERAL_CONTENT)
+                return true
+            }
+        } else {
+            lexer.advance(src, false)
+        }
+    }
+}
+
+priv fn scan_raw_string_end(s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    lexer.advance(src, false)
+    let i: u32 = 0u32
+    let target = s.opening_hash_count.to_u32()
+    while i < target {
+        lexer.advance(src, false)
+        i += 1u32
+    }
+    lexer.set_result_symbol(TOK_RAW_STRING_LITERAL_END)
+    true
+}
+
+priv fn process_float_literal(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    lexer.set_result_symbol(TOK_FLOAT_LITERAL)
+    lexer.advance(src, false)
+    while is_num_char(lexer.lookahead()) {
+        lexer.advance(src, false)
+    }
+
+    let has_fraction = false
+    let has_exponent = false
+
+    if lexer.lookahead() == '.' {
+        has_fraction = true
+        lexer.advance(src, false)
+        if is_c_walpha(lexer.lookahead()) {
+            return false
+        }
+        if lexer.lookahead() == '.' {
+            return false
+        }
+        while is_num_char(lexer.lookahead()) {
+            lexer.advance(src, false)
+        }
+    }
+
+    lexer.mark_end()
+
+    if lexer.lookahead() == 'e' || lexer.lookahead() == 'E' {
+        has_exponent = true
+        lexer.advance(src, false)
+        if lexer.lookahead() == '+' || lexer.lookahead() == '-' {
+            lexer.advance(src, false)
+        }
+        if !is_num_char(lexer.lookahead()) {
+            return true
+        }
+        lexer.advance(src, false)
+        while is_num_char(lexer.lookahead()) {
+            lexer.advance(src, false)
+        }
+        lexer.mark_end()
+    }
+
+    if !has_exponent && !has_fraction {
+        return false
+    }
+
+    let la = lexer.lookahead()
+    if la != 'u' && la != 'i' && la != 'f' {
+        return true
+    }
+    lexer.advance(src, false)
+    if !is_c_wdigit(lexer.lookahead()) {
+        return true
+    }
+    while is_c_wdigit(lexer.lookahead()) {
+        lexer.advance(src, false)
+    }
+    lexer.mark_end()
+    true
+}
+
+priv fn process_line_doc_content(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    lexer.set_result_symbol(TOK_LINE_DOC_CONTENT)
+    loop {
+        if lexer.eof() {
+            return true
+        }
+        if lexer.lookahead() == '\n' {
+            lexer.advance(src, false)
+            return true
+        }
+        lexer.advance(src, false)
+    }
+}
+
+@derive(Copy, std.Eq)
+priv enum BlockCommentState {
+    LeftForwardSlash
+    LeftAsterisk
+    Continuing
+}
+
+@derive(Copy)
+priv struct BlockCommentProc {
+    priv state: BlockCommentState
+    priv nesting_depth: u32
+}
+
+priv fn process_block_comment(mut lexer: bts_runtime.ExtLexer, src: [u8], valid_symbols: [u8]) -> bool {
+    let first: u8 = (lexer.lookahead() & 0xFFu32).to_u8()
+    if bts_runtime.ext_valid(valid_symbols, TOK_BLOCK_INNER_DOC_MARKER) && first == '!' {
+        lexer.set_result_symbol(TOK_BLOCK_INNER_DOC_MARKER)
+        lexer.advance(src, false)
+        return true
+    }
+    if bts_runtime.ext_valid(valid_symbols, TOK_BLOCK_OUTER_DOC_MARKER) && first == '*' {
+        lexer.advance(src, false)
+        lexer.mark_end()
+        if lexer.lookahead() == '/' {
+            return false
+        }
+        if lexer.lookahead() != '*' {
+            lexer.set_result_symbol(TOK_BLOCK_OUTER_DOC_MARKER)
+            return true
+        }
+    } else {
+        lexer.advance(src, false)
+    }
+
+    if bts_runtime.ext_valid(valid_symbols, TOK_BLOCK_COMMENT_CONTENT) {
+        let proc = BlockCommentProc { state: .Continuing, nesting_depth: 1u32 }
+        if first == '*' {
+            proc.state = .LeftAsterisk
+            if lexer.lookahead() == '/' {
+                return false
+            }
+        } else if first == '/' {
+            proc.state = .LeftForwardSlash
+        }
+
+        while !lexer.eof() && proc.nesting_depth != 0u32 {
+            let cur: u8 = (lexer.lookahead() & 0xFFu32).to_u8()
+            match proc.state {
+                .LeftForwardSlash => {
+                    if cur == '*' {
+                        proc.nesting_depth += 1u32
+                    }
+                    proc.state = .Continuing
+                },
+                .LeftAsterisk => {
+                    if cur == '*' {
+                        lexer.mark_end()
+                        proc.state = .LeftAsterisk
+                    } else {
+                        if cur == '/' {
+                            proc.nesting_depth -= 1u32
+                        }
+                        proc.state = .Continuing
+                    }
+                },
+                .Continuing => {
+                    lexer.mark_end()
+                    if cur == '/' {
+                        proc.state = .LeftForwardSlash
+                    } else if cur == '*' {
+                        proc.state = .LeftAsterisk
+                    }
+                },
+            }
+            lexer.advance(src, false)
+            if cur == '/' && proc.nesting_depth != 0u32 {
+                lexer.mark_end()
+            }
+        }
+        lexer.set_result_symbol(TOK_BLOCK_COMMENT_CONTENT)
+        return true
+    }
+
+    false
+}
+
+/// Stateful pure-Blood `ExternalScanner` for Rust tracking raw string `#` delimiter counts.
+@derive(Copy, std.Eq, std.Show)
+pub struct Scanner {
+    priv opening_hash_count: u8
+}
+
+/// Construct a new Rust external scanner.
+pub fn Scanner.new() -> Scanner {
+    Scanner { opening_hash_count: 0u8 }
+}
+
+impl bts_runtime.ExternalScanner for Scanner {
+    fn reset(mut s: Scanner) {
+        s.opening_hash_count = 0u8
+    }
+
+    fn serialize(s: Scanner, mut buf: Vec<u8>) {
+        buf.clear()
+        buf.push(s.opening_hash_count)
+    }
+
+    fn deserialize(mut s: Scanner, bytes: [u8]) {
+        s.opening_hash_count = 0u8
+        if bytes.len() == 1u64 {
+            s.opening_hash_count = bytes[0u64]
+        }
+    }
+
+    fn scan(mut s: Scanner, valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+        if bts_runtime.ext_valid(valid_symbols, TOK_ERROR_SENTINEL) {
+            return false
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_BLOCK_COMMENT_CONTENT)
+            || bts_runtime.ext_valid(valid_symbols, TOK_BLOCK_INNER_DOC_MARKER)
+            || bts_runtime.ext_valid(valid_symbols, TOK_BLOCK_OUTER_DOC_MARKER)
+        {
+            return process_block_comment(mut lexer, src, valid_symbols)
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_STRING_CONTENT)
+            && !bts_runtime.ext_valid(valid_symbols, TOK_FLOAT_LITERAL)
+        {
+            if process_string(mut lexer, src) {
+                return true
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_STRING_CLOSE) && lexer.lookahead() == '"' {
+            lexer.advance(src, false)
+            lexer.set_result_symbol(TOK_STRING_CLOSE)
+            lexer.mark_end()
+            return true
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_LINE_DOC_CONTENT) {
+            return process_line_doc_content(mut lexer, src)
+        }
+
+        while is_c_wspace(lexer.lookahead()) {
+            lexer.advance(src, true)
+        }
+
+        let la = lexer.lookahead()
+        if bts_runtime.ext_valid(valid_symbols, TOK_RAW_STRING_LITERAL_START)
+            && (la == 'r' || la == 'b' || la == 'c')
+        {
+            return scan_raw_string_start(mut s, mut lexer, src)
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_RAW_STRING_LITERAL_CONTENT) {
+            return scan_raw_string_content(s, mut lexer, src)
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_RAW_STRING_LITERAL_END) && la == '"' {
+            return scan_raw_string_end(s, mut lexer, src)
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_FLOAT_LITERAL) && is_c_wdigit(la) {
+            return process_float_literal(mut lexer, src)
+        }
+
+        false
+    }
+}

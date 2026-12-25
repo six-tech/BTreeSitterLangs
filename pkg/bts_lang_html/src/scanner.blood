@@ -1,0 +1,684 @@
+/// Pure-Blood (`caps: []`) stateful external scanner for HTML (`tree-sitter/tree-sitter-html @ v0.23.2`, ABI 14, 9 ext tokens).
+namespace bts_lang_html
+
+priv const TOK_START_TAG_NAME: u16 = 0u16
+priv const TOK_SCRIPT_START_TAG_NAME: u16 = 1u16
+priv const TOK_STYLE_START_TAG_NAME: u16 = 2u16
+priv const TOK_END_TAG_NAME: u16 = 3u16
+priv const TOK_ERRONEOUS_END_TAG_NAME: u16 = 4u16
+priv const TOK_SELF_CLOSING_TAG_DELIMITER: u16 = 5u16
+priv const TOK_IMPLICIT_END_TAG: u16 = 6u16
+priv const TOK_RAW_TEXT: u16 = 7u16
+priv const TOK_COMMENT: u16 = 8u16
+
+priv const SERIALIZATION_LIMIT: u64 = 1024u64
+
+// TagType codes matching upstream `src/tag.h` exactly
+priv const TAG_AREA: u8 = 0u8
+priv const TAG_BASE: u8 = 1u8
+priv const TAG_BASEFONT: u8 = 2u8
+priv const TAG_BGSOUND: u8 = 3u8
+priv const TAG_BR: u8 = 4u8
+priv const TAG_COL: u8 = 5u8
+priv const TAG_COMMAND: u8 = 6u8
+priv const TAG_EMBED: u8 = 7u8
+priv const TAG_FRAME: u8 = 8u8
+priv const TAG_HR: u8 = 9u8
+priv const TAG_IMAGE: u8 = 10u8
+priv const TAG_IMG: u8 = 11u8
+priv const TAG_INPUT: u8 = 12u8
+priv const TAG_ISINDEX: u8 = 13u8
+priv const TAG_KEYGEN: u8 = 14u8
+priv const TAG_LINK: u8 = 15u8
+priv const TAG_MENUITEM: u8 = 16u8
+priv const TAG_META: u8 = 17u8
+priv const TAG_NEXTID: u8 = 18u8
+priv const TAG_PARAM: u8 = 19u8
+priv const TAG_SOURCE: u8 = 20u8
+priv const TAG_TRACK: u8 = 21u8
+priv const TAG_WBR: u8 = 22u8
+priv const TAG_END_OF_VOID_TAGS: u8 = 23u8
+
+priv const TAG_A: u8 = 24u8
+priv const TAG_ABBR: u8 = 25u8
+priv const TAG_ADDRESS: u8 = 26u8
+priv const TAG_ARTICLE: u8 = 27u8
+priv const TAG_ASIDE: u8 = 28u8
+priv const TAG_AUDIO: u8 = 29u8
+priv const TAG_B: u8 = 30u8
+priv const TAG_BDI: u8 = 31u8
+priv const TAG_BDO: u8 = 32u8
+priv const TAG_BLOCKQUOTE: u8 = 33u8
+priv const TAG_BODY: u8 = 34u8
+priv const TAG_BUTTON: u8 = 35u8
+priv const TAG_CANVAS: u8 = 36u8
+priv const TAG_CAPTION: u8 = 37u8
+priv const TAG_CITE: u8 = 38u8
+priv const TAG_CODE: u8 = 39u8
+priv const TAG_COLGROUP: u8 = 40u8
+priv const TAG_DATA: u8 = 41u8
+priv const TAG_DATALIST: u8 = 42u8
+priv const TAG_DD: u8 = 43u8
+priv const TAG_DEL: u8 = 44u8
+priv const TAG_DETAILS: u8 = 45u8
+priv const TAG_DFN: u8 = 46u8
+priv const TAG_DIALOG: u8 = 47u8
+priv const TAG_DIV: u8 = 48u8
+priv const TAG_DL: u8 = 49u8
+priv const TAG_DT: u8 = 50u8
+priv const TAG_EM: u8 = 51u8
+priv const TAG_FIELDSET: u8 = 52u8
+priv const TAG_FIGCAPTION: u8 = 53u8
+priv const TAG_FIGURE: u8 = 54u8
+priv const TAG_FOOTER: u8 = 55u8
+priv const TAG_FORM: u8 = 56u8
+priv const TAG_H1: u8 = 57u8
+priv const TAG_H2: u8 = 58u8
+priv const TAG_H3: u8 = 59u8
+priv const TAG_H4: u8 = 60u8
+priv const TAG_H5: u8 = 61u8
+priv const TAG_H6: u8 = 62u8
+priv const TAG_HEAD: u8 = 63u8
+priv const TAG_HEADER: u8 = 64u8
+priv const TAG_HGROUP: u8 = 65u8
+priv const TAG_HTML: u8 = 66u8
+priv const TAG_I: u8 = 67u8
+priv const TAG_IFRAME: u8 = 68u8
+priv const TAG_INS: u8 = 69u8
+priv const TAG_KBD: u8 = 70u8
+priv const TAG_LABEL: u8 = 71u8
+priv const TAG_LEGEND: u8 = 72u8
+priv const TAG_LI: u8 = 73u8
+priv const TAG_MAIN: u8 = 74u8
+priv const TAG_MAP: u8 = 75u8
+priv const TAG_MARK: u8 = 76u8
+priv const TAG_MATH: u8 = 77u8
+priv const TAG_MENU: u8 = 78u8
+priv const TAG_METER: u8 = 79u8
+priv const TAG_NAV: u8 = 80u8
+priv const TAG_NOSCRIPT: u8 = 81u8
+priv const TAG_OBJECT: u8 = 82u8
+priv const TAG_OL: u8 = 83u8
+priv const TAG_OPTGROUP: u8 = 84u8
+priv const TAG_OPTION: u8 = 85u8
+priv const TAG_OUTPUT: u8 = 86u8
+priv const TAG_P: u8 = 87u8
+priv const TAG_PICTURE: u8 = 88u8
+priv const TAG_PRE: u8 = 89u8
+priv const TAG_PROGRESS: u8 = 90u8
+priv const TAG_Q: u8 = 91u8
+priv const TAG_RB: u8 = 92u8
+priv const TAG_RP: u8 = 93u8
+priv const TAG_RT: u8 = 94u8
+priv const TAG_RTC: u8 = 95u8
+priv const TAG_RUBY: u8 = 96u8
+priv const TAG_S: u8 = 97u8
+priv const TAG_SAMP: u8 = 98u8
+priv const TAG_SCRIPT: u8 = 99u8
+priv const TAG_SECTION: u8 = 100u8
+priv const TAG_SELECT: u8 = 101u8
+priv const TAG_SLOT: u8 = 102u8
+priv const TAG_SMALL: u8 = 103u8
+priv const TAG_SPAN: u8 = 104u8
+priv const TAG_STRONG: u8 = 105u8
+priv const TAG_STYLE: u8 = 106u8
+priv const TAG_SUB: u8 = 107u8
+priv const TAG_SUMMARY: u8 = 108u8
+priv const TAG_SUP: u8 = 109u8
+priv const TAG_SVG: u8 = 110u8
+priv const TAG_TABLE: u8 = 111u8
+priv const TAG_TBODY: u8 = 112u8
+priv const TAG_TD: u8 = 113u8
+priv const TAG_TEMPLATE: u8 = 114u8
+priv const TAG_TEXTAREA: u8 = 115u8
+priv const TAG_TFOOT: u8 = 116u8
+priv const TAG_TH: u8 = 117u8
+priv const TAG_THEAD: u8 = 118u8
+priv const TAG_TIME: u8 = 119u8
+priv const TAG_TITLE: u8 = 120u8
+priv const TAG_TR: u8 = 121u8
+priv const TAG_U: u8 = 122u8
+priv const TAG_UL: u8 = 123u8
+priv const TAG_VAR: u8 = 124u8
+priv const TAG_VIDEO: u8 = 125u8
+priv const TAG_CUSTOM: u8 = 126u8
+priv const TAG_END: u8 = 127u8
+
+@inline(always)
+priv fn is_c_wspace(c: u32) -> bool {
+    c == 32u32 || (c >= 9u32 && c <= 13u32)
+}
+
+@inline(always)
+priv fn is_c_walnum(c: u32) -> bool {
+    (c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32)
+}
+
+@inline(always)
+priv fn to_ascii_upper(c: u32) -> u8 {
+    if c >= 97u32 && c <= 122u32 {
+        (c - 32u32).to_u8()
+    } else {
+        (c & 0xFFu32).to_u8()
+    }
+}
+
+priv struct HtmlTag {
+    priv tag_type: u8
+    priv custom_name: Vec<u8>
+}
+
+priv fn tag_new() -> HtmlTag {
+    HtmlTag { tag_type: TAG_END, custom_name: [] }
+}
+
+priv fn tag_type_for_name(name: [u8]) -> u8 {
+    let n = name.len()
+    if n == 0u64 {
+        return TAG_CUSTOM
+    }
+    if n == 1u64 {
+        let c = name[0u64]
+        if c == 'A' { return TAG_A }
+        if c == 'B' { return TAG_B }
+        if c == 'I' { return TAG_I }
+        if c == 'P' { return TAG_P }
+        if c == 'Q' { return TAG_Q }
+        if c == 'S' { return TAG_S }
+        if c == 'U' { return TAG_U }
+        return TAG_CUSTOM
+    }
+    if n == 2u64 {
+        if name.eq("BR") { return TAG_BR }
+        if name.eq("DD") { return TAG_DD }
+        if name.eq("DL") { return TAG_DL }
+        if name.eq("DT") { return TAG_DT }
+        if name.eq("EM") { return TAG_EM }
+        if name.eq("H1") { return TAG_H1 }
+        if name.eq("H2") { return TAG_H2 }
+        if name.eq("H3") { return TAG_H3 }
+        if name.eq("H4") { return TAG_H4 }
+        if name.eq("H5") { return TAG_H5 }
+        if name.eq("H6") { return TAG_H6 }
+        if name.eq("HR") { return TAG_HR }
+        if name.eq("LI") { return TAG_LI }
+        if name.eq("OL") { return TAG_OL }
+        if name.eq("RB") { return TAG_RB }
+        if name.eq("RP") { return TAG_RP }
+        if name.eq("RT") { return TAG_RT }
+        if name.eq("TD") { return TAG_TD }
+        if name.eq("TH") { return TAG_TH }
+        if name.eq("TR") { return TAG_TR }
+        if name.eq("UL") { return TAG_UL }
+        return TAG_CUSTOM
+    }
+    if n == 3u64 {
+        if name.eq("BDI") { return TAG_BDI }
+        if name.eq("BDO") { return TAG_BDO }
+        if name.eq("COL") { return TAG_COL }
+        if name.eq("DEL") { return TAG_DEL }
+        if name.eq("DFN") { return TAG_DFN }
+        if name.eq("DIV") { return TAG_DIV }
+        if name.eq("IMG") { return TAG_IMG }
+        if name.eq("INS") { return TAG_INS }
+        if name.eq("KBD") { return TAG_KBD }
+        if name.eq("MAP") { return TAG_MAP }
+        if name.eq("NAV") { return TAG_NAV }
+        if name.eq("PRE") { return TAG_PRE }
+        if name.eq("RTC") { return TAG_RTC }
+        if name.eq("SUB") { return TAG_SUB }
+        if name.eq("SUP") { return TAG_SUP }
+        if name.eq("SVG") { return TAG_SVG }
+        if name.eq("VAR") { return TAG_VAR }
+        if name.eq("WBR") { return TAG_WBR }
+        return TAG_CUSTOM
+    }
+    if n == 4u64 {
+        if name.eq("ABBR") { return TAG_ABBR }
+        if name.eq("AREA") { return TAG_AREA }
+        if name.eq("BASE") { return TAG_BASE }
+        if name.eq("BODY") { return TAG_BODY }
+        if name.eq("CITE") { return TAG_CITE }
+        if name.eq("CODE") { return TAG_CODE }
+        if name.eq("DATA") { return TAG_DATA }
+        if name.eq("FORM") { return TAG_FORM }
+        if name.eq("HEAD") { return TAG_HEAD }
+        if name.eq("HTML") { return TAG_HTML }
+        if name.eq("LINK") { return TAG_LINK }
+        if name.eq("MAIN") { return TAG_MAIN }
+        if name.eq("MARK") { return TAG_MARK }
+        if name.eq("MATH") { return TAG_MATH }
+        if name.eq("MENU") { return TAG_MENU }
+        if name.eq("META") { return TAG_META }
+        if name.eq("RUBY") { return TAG_RUBY }
+        if name.eq("SAMP") { return TAG_SAMP }
+        if name.eq("SLOT") { return TAG_SLOT }
+        if name.eq("SPAN") { return TAG_SPAN }
+        if name.eq("TIME") { return TAG_TIME }
+        return TAG_CUSTOM
+    }
+    if n == 5u64 {
+        if name.eq("ASIDE") { return TAG_ASIDE }
+        if name.eq("AUDIO") { return TAG_AUDIO }
+        if name.eq("EMBED") { return TAG_EMBED }
+        if name.eq("FRAME") { return TAG_FRAME }
+        if name.eq("IMAGE") { return TAG_IMAGE }
+        if name.eq("INPUT") { return TAG_INPUT }
+        if name.eq("LABEL") { return TAG_LABEL }
+        if name.eq("METER") { return TAG_METER }
+        if name.eq("PARAM") { return TAG_PARAM }
+        if name.eq("SMALL") { return TAG_SMALL }
+        if name.eq("STYLE") { return TAG_STYLE }
+        if name.eq("TABLE") { return TAG_TABLE }
+        if name.eq("TBODY") { return TAG_TBODY }
+        if name.eq("TFOOT") { return TAG_TFOOT }
+        if name.eq("THEAD") { return TAG_THEAD }
+        if name.eq("TITLE") { return TAG_TITLE }
+        if name.eq("TRACK") { return TAG_TRACK }
+        if name.eq("VIDEO") { return TAG_VIDEO }
+        return TAG_CUSTOM
+    }
+    if n == 6u64 {
+        if name.eq("BUTTON") { return TAG_BUTTON }
+        if name.eq("CANVAS") { return TAG_CANVAS }
+        if name.eq("CUSTOM") { return TAG_CUSTOM }
+        if name.eq("DIALOG") { return TAG_DIALOG }
+        if name.eq("FIGURE") { return TAG_FIGURE }
+        if name.eq("FOOTER") { return TAG_FOOTER }
+        if name.eq("HEADER") { return TAG_HEADER }
+        if name.eq("HGROUP") { return TAG_HGROUP }
+        if name.eq("IFRAME") { return TAG_IFRAME }
+        if name.eq("KEYGEN") { return TAG_KEYGEN }
+        if name.eq("LEGEND") { return TAG_LEGEND }
+        if name.eq("NEXTID") { return TAG_NEXTID }
+        if name.eq("OBJECT") { return TAG_OBJECT }
+        if name.eq("OPTION") { return TAG_OPTION }
+        if name.eq("OUTPUT") { return TAG_OUTPUT }
+        if name.eq("SCRIPT") { return TAG_SCRIPT }
+        if name.eq("SELECT") { return TAG_SELECT }
+        if name.eq("SOURCE") { return TAG_SOURCE }
+        if name.eq("STRONG") { return TAG_STRONG }
+        return TAG_CUSTOM
+    }
+    if n == 7u64 {
+        if name.eq("ADDRESS") { return TAG_ADDRESS }
+        if name.eq("ARTICLE") { return TAG_ARTICLE }
+        if name.eq("BGSOUND") { return TAG_BGSOUND }
+        if name.eq("CAPTION") { return TAG_CAPTION }
+        if name.eq("COMMAND") { return TAG_COMMAND }
+        if name.eq("DETAILS") { return TAG_DETAILS }
+        if name.eq("ISINDEX") { return TAG_ISINDEX }
+        if name.eq("PICTURE") { return TAG_PICTURE }
+        if name.eq("SECTION") { return TAG_SECTION }
+        if name.eq("SUMMARY") { return TAG_SUMMARY }
+        return TAG_CUSTOM
+    }
+    if n == 8u64 {
+        if name.eq("BASEFONT") { return TAG_BASEFONT }
+        if name.eq("COLGROUP") { return TAG_COLGROUP }
+        if name.eq("DATALIST") { return TAG_DATALIST }
+        if name.eq("FIELDSET") { return TAG_FIELDSET }
+        if name.eq("MENUITEM") { return TAG_MENUITEM }
+        if name.eq("NOSCRIPT") { return TAG_NOSCRIPT }
+        if name.eq("OPTGROUP") { return TAG_OPTGROUP }
+        if name.eq("PROGRESS") { return TAG_PROGRESS }
+        if name.eq("TEMPLATE") { return TAG_TEMPLATE }
+        if name.eq("TEXTAREA") { return TAG_TEXTAREA }
+        return TAG_CUSTOM
+    }
+    if name.eq("BLOCKQUOTE") { return TAG_BLOCKQUOTE }
+    if name.eq("FIGCAPTION") { return TAG_FIGCAPTION }
+    TAG_CUSTOM
+}
+
+priv fn tag_for_name(move name: Vec<u8>) -> HtmlTag {
+    let tt = tag_type_for_name(name)
+    if tt == TAG_CUSTOM {
+        HtmlTag { tag_type: TAG_CUSTOM, custom_name: move name }
+    } else {
+        HtmlTag { tag_type: tt, custom_name: [] }
+    }
+}
+
+priv fn tag_is_void(tag: HtmlTag) -> bool {
+    tag.tag_type < TAG_END_OF_VOID_TAGS
+}
+
+priv fn tag_eq(a: HtmlTag, b: HtmlTag) -> bool {
+    if a.tag_type != b.tag_type {
+        return false
+    }
+    if a.tag_type == TAG_CUSTOM {
+        let av: [u8] = a.custom_name
+        let bv: [u8] = b.custom_name
+        return av.eq(bv)
+    }
+    true
+}
+
+priv fn is_disallowed_in_p(child: u8) -> bool {
+    child == TAG_ADDRESS || child == TAG_ARTICLE || child == TAG_ASIDE || child == TAG_BLOCKQUOTE
+        || child == TAG_DETAILS || child == TAG_DIV || child == TAG_DL || child == TAG_FIELDSET
+        || child == TAG_FIGCAPTION || child == TAG_FIGURE || child == TAG_FOOTER || child == TAG_FORM
+        || child == TAG_H1 || child == TAG_H2 || child == TAG_H3 || child == TAG_H4
+        || child == TAG_H5 || child == TAG_H6 || child == TAG_HEADER || child == TAG_HR
+        || child == TAG_MAIN || child == TAG_NAV || child == TAG_OL || child == TAG_P
+        || child == TAG_PRE || child == TAG_SECTION
+}
+
+priv fn tag_can_contain(parent_type: u8, child: u8) -> bool {
+    if parent_type == TAG_LI {
+        return child != TAG_LI
+    }
+    if parent_type == TAG_DT || parent_type == TAG_DD {
+        return child != TAG_DT && child != TAG_DD
+    }
+    if parent_type == TAG_P {
+        return !is_disallowed_in_p(child)
+    }
+    if parent_type == TAG_COLGROUP {
+        return child == TAG_COL
+    }
+    if parent_type == TAG_RB || parent_type == TAG_RT || parent_type == TAG_RP {
+        return child != TAG_RB && child != TAG_RT && child != TAG_RP
+    }
+    if parent_type == TAG_OPTGROUP {
+        return child != TAG_OPTGROUP
+    }
+    if parent_type == TAG_TR {
+        return child != TAG_TR
+    }
+    if parent_type == TAG_TD || parent_type == TAG_TH {
+        return child != TAG_TD && child != TAG_TH && child != TAG_TR
+    }
+    true
+}
+
+priv fn scan_tag_name(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(16u64)
+    while is_c_walnum(lexer.lookahead()) || lexer.lookahead() == '-' || lexer.lookahead() == ':' {
+        out.push(to_ascii_upper(lexer.lookahead()))
+        lexer.advance(src, false)
+    }
+    out
+}
+
+priv fn scan_comment(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    if lexer.lookahead() != '-' {
+        return false
+    }
+    lexer.advance(src, false)
+    if lexer.lookahead() != '-' {
+        return false
+    }
+    lexer.advance(src, false)
+
+    let dashes: u32 = 0u32
+    while lexer.lookahead() != 0u32 {
+        let la = lexer.lookahead()
+        if la == '-' {
+            dashes += 1u32
+        } else if la == '>' && dashes >= 2u32 {
+            lexer.set_result_symbol(TOK_COMMENT)
+            lexer.advance(src, false)
+            lexer.mark_end()
+            return true
+        } else {
+            dashes = 0u32
+        }
+        lexer.advance(src, false)
+    }
+    false
+}
+
+priv fn scan_raw_text(s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    if s.tags.len() == 0u64 {
+        return false
+    }
+    lexer.mark_end()
+    let end_delim = if s.tags[s.tags.len() - 1u64].tag_type == TAG_SCRIPT { "</SCRIPT" } else { "</STYLE" }
+    let delim_idx: u64 = 0u64
+    while lexer.lookahead() != 0u32 {
+        if to_ascii_upper(lexer.lookahead()) == end_delim.byte(delim_idx) {
+            delim_idx += 1u64
+            if delim_idx == end_delim.len() {
+                break
+            }
+            lexer.advance(src, false)
+        } else {
+            delim_idx = 0u64
+            lexer.advance(src, false)
+            lexer.mark_end()
+        }
+    }
+    lexer.set_result_symbol(TOK_RAW_TEXT)
+    true
+}
+
+priv fn pop_tag(mut s: Scanner) {
+    if s.tags.len() > 0u64 {
+        s.tags.truncate(s.tags.len() - 1u64)
+    }
+}
+
+priv fn scan_implicit_end_tag(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    let has_parent = s.tags.len() > 0u64
+    let is_closing = false
+    if lexer.lookahead() == '/' {
+        is_closing = true
+        lexer.advance(src, false)
+    } else if has_parent && tag_is_void(s.tags[s.tags.len() - 1u64]) {
+        pop_tag(mut s)
+        lexer.set_result_symbol(TOK_IMPLICIT_END_TAG)
+        return true
+    }
+
+    let tag_name = scan_tag_name(mut lexer, src)
+    if tag_name.len() == 0u64 && !lexer.eof() {
+        return false
+    }
+
+    let next_tag = tag_for_name(move tag_name)
+    if is_closing {
+        if s.tags.len() > 0u64 && tag_eq(s.tags[s.tags.len() - 1u64], next_tag) {
+            return false
+        }
+        let i = s.tags.len()
+        while i > 0u64 {
+            i -= 1u64
+            if s.tags[i].tag_type == next_tag.tag_type {
+                pop_tag(mut s)
+                lexer.set_result_symbol(TOK_IMPLICIT_END_TAG)
+                return true
+            }
+        }
+    } else if has_parent {
+        let pt = s.tags[s.tags.len() - 1u64].tag_type
+        if !tag_can_contain(pt, next_tag.tag_type)
+            || ((pt == TAG_HTML || pt == TAG_HEAD || pt == TAG_BODY) && lexer.eof())
+        {
+            pop_tag(mut s)
+            lexer.set_result_symbol(TOK_IMPLICIT_END_TAG)
+            return true
+        }
+    }
+    false
+}
+
+priv fn scan_start_tag_name(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    let tag_name = scan_tag_name(mut lexer, src)
+    if tag_name.len() == 0u64 {
+        return false
+    }
+    let tag = tag_for_name(move tag_name)
+    let tt = tag.tag_type
+    s.tags.push(move tag)
+    if tt == TAG_SCRIPT {
+        lexer.set_result_symbol(TOK_SCRIPT_START_TAG_NAME)
+    } else if tt == TAG_STYLE {
+        lexer.set_result_symbol(TOK_STYLE_START_TAG_NAME)
+    } else {
+        lexer.set_result_symbol(TOK_START_TAG_NAME)
+    }
+    true
+}
+
+priv fn scan_end_tag_name(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    let tag_name = scan_tag_name(mut lexer, src)
+    if tag_name.len() == 0u64 {
+        return false
+    }
+    let tag = tag_for_name(move tag_name)
+    if s.tags.len() > 0u64 && tag_eq(s.tags[s.tags.len() - 1u64], tag) {
+        pop_tag(mut s)
+        lexer.set_result_symbol(TOK_END_TAG_NAME)
+    } else {
+        lexer.set_result_symbol(TOK_ERRONEOUS_END_TAG_NAME)
+    }
+    true
+}
+
+priv fn scan_self_closing_tag_delimiter(mut s: Scanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    lexer.advance(src, false)
+    if lexer.lookahead() == '>' {
+        lexer.advance(src, false)
+        if s.tags.len() > 0u64 {
+            pop_tag(mut s)
+            lexer.set_result_symbol(TOK_SELF_CLOSING_TAG_DELIMITER)
+        }
+        return true
+    }
+    false
+}
+
+/// Stateful pure-Blood `ExternalScanner` for HTML tracking open tag stacks for raw text and implicit closing tags.
+pub struct Scanner {
+    priv tags: Vec<HtmlTag>
+}
+
+/// Construct a new HTML external scanner.
+pub fn Scanner.new() -> Scanner {
+    Scanner { tags: [] }
+}
+
+impl bts_runtime.ExternalScanner for Scanner {
+    fn reset(mut s: Scanner) {
+        s.tags.clear()
+    }
+
+    fn serialize(s: Scanner, mut buf: Vec<u8>) {
+        buf.clear()
+        let tag_count: u16 = if s.tags.len() > 65535u64 { 65535u16 } else { s.tags.len().to_u16() }
+        // Reserve 4 bytes: [serialized_tag_count: u16 LE, tag_count: u16 LE]
+        buf.push(0u8)
+        buf.push(0u8)
+        buf.push((tag_count & 0xFFu16).to_u8())
+        buf.push(((tag_count >> 8u16) & 0xFFu16).to_u8())
+
+        let serialized_count: u16 = 0u16
+        while serialized_count < tag_count {
+            let i = serialized_count.to_u64()
+            let tt = s.tags[i].tag_type
+            if tt == TAG_CUSTOM {
+                let nlen = if s.tags[i].custom_name.len() > 255u64 { 255u64 } else { s.tags[i].custom_name.len() }
+                if buf.len() + 2u64 + nlen >= SERIALIZATION_LIMIT {
+                    break
+                }
+                buf.push(tt)
+                buf.push(nlen.to_u8())
+                let j: u64 = 0u64
+                while j < nlen {
+                    buf.push(s.tags[i].custom_name[j])
+                    j += 1u64
+                }
+            } else {
+                if buf.len() + 1u64 >= SERIALIZATION_LIMIT {
+                    break
+                }
+                buf.push(tt)
+            }
+            serialized_count += 1u16
+        }
+        buf[0u64] = (serialized_count & 0xFFu16).to_u8()
+        buf[1u64] = ((serialized_count >> 8u16) & 0xFFu16).to_u8()
+    }
+
+    fn deserialize(mut s: Scanner, bytes: [u8]) {
+        s.tags.clear()
+        if bytes.len() < 4u64 {
+            return
+        }
+        let serialized_count = bytes[0u64].to_u16() | (bytes[1u64].to_u16() << 8u16)
+        let tag_count = bytes[2u64].to_u16() | (bytes[3u64].to_u16() << 8u16)
+        let pos: u64 = 4u64
+        let iter: u16 = 0u16
+        while iter < serialized_count && pos < bytes.len() {
+            let tt = bytes[pos]
+            pos += 1u64
+            let cname: Vec<u8> = []
+            if tt == TAG_CUSTOM && pos < bytes.len() {
+                let nlen = bytes[pos].to_u64()
+                pos += 1u64
+                let end_p = if pos + nlen <= bytes.len() { pos + nlen } else { bytes.len() }
+                let j = pos
+                while j < end_p {
+                    cname.push(bytes[j])
+                    j += 1u64
+                }
+                pos = end_p
+            }
+            s.tags.push(HtmlTag { tag_type: tt, custom_name: move cname })
+            iter += 1u16
+        }
+        while iter < tag_count {
+            s.tags.push(tag_new())
+            iter += 1u16
+        }
+    }
+
+    fn scan(mut s: Scanner, valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+        let v_raw = bts_runtime.ext_valid(valid_symbols, TOK_RAW_TEXT)
+        let v_start = bts_runtime.ext_valid(valid_symbols, TOK_START_TAG_NAME)
+        let v_end = bts_runtime.ext_valid(valid_symbols, TOK_END_TAG_NAME)
+        if v_raw && !v_start && !v_end {
+            return scan_raw_text(s, mut lexer, src)
+        }
+
+        while is_c_wspace(lexer.lookahead()) {
+            lexer.advance(src, true)
+        }
+
+        let la = lexer.lookahead()
+        if la == '<' {
+            lexer.mark_end()
+            lexer.advance(src, false)
+            if lexer.lookahead() == '!' {
+                lexer.advance(src, false)
+                return scan_comment(mut lexer, src)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_IMPLICIT_END_TAG) {
+                return scan_implicit_end_tag(mut s, mut lexer, src)
+            }
+            return false
+        }
+        if la == 0u32 {
+            if bts_runtime.ext_valid(valid_symbols, TOK_IMPLICIT_END_TAG) {
+                return scan_implicit_end_tag(mut s, mut lexer, src)
+            }
+            return false
+        }
+        if la == '/' {
+            if bts_runtime.ext_valid(valid_symbols, TOK_SELF_CLOSING_TAG_DELIMITER) {
+                return scan_self_closing_tag_delimiter(mut s, mut lexer, src)
+            }
+            return false
+        }
+        if (v_start || v_end) && !v_raw {
+            if v_start {
+                return scan_start_tag_name(mut s, mut lexer, src)
+            }
+            return scan_end_tag_name(mut s, mut lexer, src)
+        }
+        false
+    }
+}

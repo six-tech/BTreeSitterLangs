@@ -1,0 +1,22 @@
+/// Convenience bundle registering all 11 Wave 1 Studio & Core Tree-sitter languages (`caps: []`).
+Package {
+    name: "bts_wave1"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "bts_runtime" }
+        Dep { name: "bts_core" }
+        Dep { name: "bts_lang_json" }
+        Dep { name: "bts_lang_wgsl" }
+        Dep { name: "bts_lang_blood" }
+        Dep { name: "bts_lang_css" }
+        Dep { name: "bts_lang_javascript" }
+        Dep { name: "bts_lang_typescript" }
+        Dep { name: "bts_lang_tsx" }
+        Dep { name: "bts_lang_html" }
+        Dep { name: "bts_lang_rust" }
+        Dep { name: "bts_lang_markdown_inline" }
+        Dep { name: "bts_lang_markdown" }
+    ]
+}

@@ -1,0 +1,71 @@
+/// Pure-Blood (`caps: []`) external scanner for WGSL (`szebniok/tree-sitter-wgsl @ 40259f3c`).
+/// Handles nested `/* /* ... */ */` block comments (`BLOCK_COMMENT = 0`).
+namespace bts_lang_wgsl
+
+priv const TOK_BLOCK_COMMENT: u16 = 0u16
+
+@inline(always)
+priv fn is_c_wspace(c: u32) -> bool {
+    c == 32u32 || (c >= 9u32 && c <= 13u32)
+}
+
+/// Stateless pure-Blood `ExternalScanner` for WGSL nested block comments.
+@derive(Copy, std.Eq, std.Show)
+pub struct Scanner {}
+
+/// Construct a new WGSL external scanner.
+pub fn Scanner.new() -> Scanner {
+    Scanner {}
+}
+
+impl bts_runtime.ExternalScanner for Scanner {
+    fn reset(mut _s: Scanner) {}
+
+    fn serialize(_s: Scanner, mut buf: Vec<u8>) {
+        buf.clear()
+    }
+
+    fn deserialize(mut _s: Scanner, _bytes: [u8]) {}
+
+    fn scan(mut _s: Scanner, valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+        if !bts_runtime.ext_valid(valid_symbols, TOK_BLOCK_COMMENT) {
+            return false
+        }
+        while !lexer.eof() && is_c_wspace(lexer.lookahead()) {
+            lexer.advance(src, true)
+        }
+        if lexer.lookahead() != '/' {
+            return false
+        }
+        lexer.advance(src, false)
+        if lexer.lookahead() != '*' {
+            return false
+        }
+        lexer.advance(src, false)
+
+        let depth: u32 = 1u32
+        loop {
+            if lexer.lookahead() == '/' {
+                lexer.advance(src, false)
+                if lexer.lookahead() == '*' {
+                    lexer.advance(src, false)
+                    depth += 1u32
+                }
+            } else if lexer.lookahead() == '*' {
+                lexer.advance(src, false)
+                if lexer.lookahead() == '/' {
+                    lexer.advance(src, false)
+                    depth -= 1u32
+                    if depth == 0u32 {
+                        lexer.set_result_symbol(TOK_BLOCK_COMMENT)
+                        return true
+                    }
+                }
+            } else if lexer.eof() {
+                return false
+            } else {
+                lexer.advance(src, false)
+            }
+        }
+    }
+}

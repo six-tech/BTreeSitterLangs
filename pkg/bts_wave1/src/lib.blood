@@ -1,0 +1,29 @@
+/// Convenience bundle registering all 11 Wave 1 Studio & Core Tree-sitter languages (`caps: []`).
+namespace bts_wave1
+
+/// Number of Wave 1 languages registered by `register_wave1`.
+pub const WAVE1_LANGUAGE_COUNT: u64 = 11u64
+
+/// Lazily register all 11 Wave 1 language bundles into `reg` (zero `.bstb` decompression until used):
+/// `blood`, `typescript`, `tsx`, `javascript`, `json`, `css`, `html`, `markdown`, `markdown_inline`,
+/// `rust`, and `wgsl`.
+pub fn register_wave1(mut reg: bts_core.LanguageRegistry) {
+    bts_lang_blood.register(mut reg)
+    bts_lang_typescript.register(mut reg)
+    bts_lang_tsx.register(mut reg)
+    bts_lang_javascript.register(mut reg)
+    bts_lang_json.register(mut reg)
+    bts_lang_css.register(mut reg)
+    bts_lang_html.register(mut reg)
+    bts_lang_markdown.register(mut reg)
+    bts_lang_markdown_inline.register(mut reg)
+    bts_lang_rust.register(mut reg)
+    bts_lang_wgsl.register(mut reg)
+}
+
+/// Construct a new `bts_core.LanguageRegistry` pre-registered with all 11 Wave 1 languages.
+pub fn new_wave1_registry() -> bts_core.LanguageRegistry {
+    let reg = bts_core.LanguageRegistry.new()
+    register_wave1(mut reg)
+    reg
+}

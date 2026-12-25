@@ -1,0 +1,22 @@
+/// Pure-Blood (`caps: []`) Tree-sitter JSON language bundle (`tree-sitter/tree-sitter-json @ v0.24.8`, ABI 14, scanner-free).
+namespace bts_lang_json
+
+/// Return the lazy `bts_core.LanguageBundle` for JSON (scanner-free).
+pub fn bundle() -> bts_core.LanguageBundle {
+    bts_core.LanguageBundle.scanner_free(bts_core.LanguageAssets {
+        id: LANG_NAME,
+        table_zstd_b64: TABLE_ZSTD_B64,
+        highlights_scm: HIGHLIGHTS_SCM,
+        folds_scm: FOLDS_SCM,
+    })
+}
+
+/// Decompress and load the JSON `bts_runtime.Language`.
+pub fn language() -> bts_runtime.Language fails { bts_runtime.BadTable } {
+    bts_runtime.load_language_bstb(TABLE_ZSTD_B64)?
+}
+
+/// Register the JSON bundle into `reg`.
+pub fn register(mut reg: bts_core.LanguageRegistry) {
+    reg.register(bundle())
+}

@@ -1,0 +1,180 @@
+/// Pure-Blood (`caps: []`) external scanner for Blood (`anomalyco/blood/editors/tree-sitter/src/scanner.c`, ABI 15, 9 ext tokens).
+namespace bts_lang_blood
+
+priv const TOK_STRING_CONTENT: u16 = 0u16
+priv const TOK_RAW_STRING: u16 = 1u16
+priv const TOK_NO_NL_LBRACKET: u16 = 2u16
+priv const TOK_NO_NL_LPAREN: u16 = 3u16
+priv const TOK_MEMBER_DOT: u16 = 4u16
+priv const TOK_NO_POSTFIX_OPEN: u16 = 5u16
+priv const TOK_NO_DETACHED_DOT: u16 = 6u16
+priv const TOK_NO_MEMBER_DOT: u16 = 7u16
+priv const TOK_ERROR_SENTINEL: u16 = 8u16
+
+@inline(always)
+priv fn is_newline(c: u32) -> bool {
+    c == '\n' || c == '\r'
+}
+
+@inline(always)
+priv fn is_hspace(c: u32) -> bool {
+    c == ' ' || c == '\t' || c == 11u32 || c == 12u32 || c == 0xFEFFu32 || c == 0x2060u32 || c == 0x200Bu32
+}
+
+@inline(always)
+priv fn is_string_stop(c: u32) -> bool {
+    c == '"' || c == '\\' || c == '$'
+}
+
+priv fn peek_next_token_char(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> u32 {
+    while !lexer.eof() {
+        let c = lexer.lookahead()
+        if is_hspace(c) || is_newline(c) {
+            lexer.advance(src, false)
+        } else if c == '/' {
+            lexer.advance(src, false)
+            if !lexer.eof() && lexer.lookahead() == '/' {
+                while !lexer.eof() && !is_newline(lexer.lookahead()) {
+                    lexer.advance(src, false)
+                }
+            } else {
+                return '/'
+            }
+        } else {
+            return c
+        }
+    }
+    0u32
+}
+
+/// Stateless pure-Blood `ExternalScanner` for Blood.
+@derive(Copy, std.Eq, std.Show)
+pub struct Scanner {}
+
+/// Construct a new Blood external scanner.
+pub fn Scanner.new() -> Scanner {
+    Scanner {}
+}
+
+impl bts_runtime.ExternalScanner for Scanner {
+    fn reset(mut _s: Scanner) {}
+
+    fn serialize(_s: Scanner, mut buf: Vec<u8>) {
+        buf.clear()
+    }
+
+    fn deserialize(mut _s: Scanner, _bytes: [u8]) {}
+
+    fn scan(mut _s: Scanner, valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+        if bts_runtime.ext_valid(valid_symbols, TOK_ERROR_SENTINEL) {
+            return false
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_STRING_CONTENT) {
+            if lexer.eof() || is_string_stop(lexer.lookahead()) {
+                return false
+            }
+            lexer.advance(src, false)
+            while !lexer.eof() && !is_string_stop(lexer.lookahead()) {
+                lexer.advance(src, false)
+            }
+            lexer.mark_end()
+            lexer.set_result_symbol(TOK_STRING_CONTENT)
+            return true
+        }
+
+        let v_raw = bts_runtime.ext_valid(valid_symbols, TOK_RAW_STRING)
+        let v_lbrack = bts_runtime.ext_valid(valid_symbols, TOK_NO_NL_LBRACKET)
+        let v_lparen = bts_runtime.ext_valid(valid_symbols, TOK_NO_NL_LPAREN)
+        let v_dot = bts_runtime.ext_valid(valid_symbols, TOK_MEMBER_DOT)
+        if !v_raw && !v_lbrack && !v_lparen && !v_dot {
+            return false
+        }
+
+        let saw_newline = false
+        let saw_hspace = false
+        while !lexer.eof() {
+            if is_newline(lexer.lookahead()) {
+                saw_newline = true
+                lexer.advance(src, true)
+            } else if is_hspace(lexer.lookahead()) {
+                saw_hspace = true
+                lexer.advance(src, true)
+            } else {
+                break
+            }
+        }
+        if lexer.eof() {
+            return false
+        }
+
+        if v_raw && lexer.lookahead() == 'r' {
+            lexer.advance(src, false)
+            let hashes: u32 = 0u32
+            while !lexer.eof() && lexer.lookahead() == '#' {
+                if hashes == std.u32.MAX {
+                    return false
+                }
+                hashes += 1u32
+                lexer.advance(src, false)
+            }
+            if lexer.eof() || lexer.lookahead() != '"' {
+                return false
+            }
+            lexer.advance(src, false)
+            while !lexer.eof() {
+                if lexer.lookahead() == '"' {
+                    lexer.advance(src, false)
+                    let k: u32 = 0u32
+                    while k < hashes && !lexer.eof() && lexer.lookahead() == '#' {
+                        k += 1u32
+                        lexer.advance(src, false)
+                    }
+                    if k == hashes {
+                        lexer.mark_end()
+                        lexer.set_result_symbol(TOK_RAW_STRING)
+                        return true
+                    }
+                    continue
+                }
+                lexer.advance(src, false)
+            }
+            return false
+        }
+
+        let no_postfix = bts_runtime.ext_valid(valid_symbols, TOK_NO_POSTFIX_OPEN)
+        if v_lbrack && !no_postfix && !saw_newline && lexer.lookahead() == '[' {
+            lexer.advance(src, false)
+            lexer.mark_end()
+            lexer.set_result_symbol(TOK_NO_NL_LBRACKET)
+            return true
+        }
+
+        if v_lparen && !no_postfix && !saw_newline && lexer.lookahead() == '(' {
+            lexer.advance(src, false)
+            lexer.mark_end()
+            lexer.set_result_symbol(TOK_NO_NL_LPAREN)
+            return true
+        }
+
+        let no_member_dot = bts_runtime.ext_valid(valid_symbols, TOK_NO_MEMBER_DOT)
+        let no_detached_dot = bts_runtime.ext_valid(valid_symbols, TOK_NO_DETACHED_DOT)
+        if v_dot && !no_member_dot && !(no_detached_dot && !saw_newline && saw_hspace) && lexer.lookahead() == '.' {
+            lexer.advance(src, false)
+            lexer.mark_end()
+            if !lexer.eof() && lexer.lookahead() == '.' {
+                return false
+            }
+            if saw_newline {
+                let c = peek_next_token_char(mut lexer, src)
+                if (c >= 'A' && c <= 'Z') || c == '{' {
+                    return false
+                }
+            }
+            lexer.set_result_symbol(TOK_MEMBER_DOT)
+            return true
+        }
+
+        false
+    }
+}

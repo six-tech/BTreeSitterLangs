@@ -1,0 +1,27 @@
+/// Bundled MIT `highlights.scm` and `folds.scm` queries for `html`.
+namespace bts_lang_html
+
+/// Syntax highlight query (`highlights.scm`).
+pub const HIGHLIGHTS_SCM: str = r#"(tag_name) @tag
+(erroneous_end_tag_name) @tag.error
+(doctype) @constant
+(attribute_name) @attribute
+(attribute_value) @string
+(comment) @comment
+
+[
+  "<"
+  ">"
+  "</"
+  "/>"
+] @punctuation.bracket
+"#
+
+/// Code folding query (`folds.scm`).
+pub const FOLDS_SCM: str = r#"[
+  (element)
+  (script_element)
+  (style_element)
+  (comment)
+] @fold
+"#
