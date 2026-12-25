@@ -1,5 +1,24 @@
-/// Unified Tree-sitter language registry, incremental highlighter, and code folding engine (`bts_core`).
+/// Unified Tree-sitter language registry, incremental highlighter, and code folding engine (`bts_core`, `caps: []`).
 namespace bts_core
 
 /// Package semantic version.
 pub const VERSION: str = "0.1.0"
+
+/// Convert a `bts_core.TextPoint` to a `bts_runtime.Point`.
+@inline(always)
+pub fn text_point_to_runtime(pt: TextPoint) -> bts_runtime.Point {
+    bts_runtime.Point { row: pt.row, col: pt.col }
+}
+
+/// Convert a `bts_core.TextEdit` to a `bts_runtime.InputEdit`.
+@inline(always)
+pub fn text_edit_to_runtime(edit: TextEdit) -> bts_runtime.InputEdit {
+    bts_runtime.InputEdit {
+        start_byte: edit.start_byte,
+        old_end_byte: edit.old_end_byte,
+        new_end_byte: edit.new_end_byte,
+        start_point: text_point_to_runtime(edit.start),
+        old_end_point: text_point_to_runtime(edit.old_end),
+        new_end_point: text_point_to_runtime(edit.new_end),
+    }
+}

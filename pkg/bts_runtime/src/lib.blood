@@ -1,5 +1,42 @@
-/// Pure-Blood incremental GLR Tree-sitter runtime (`bts_runtime`, `caps: []`).
+/// Pure-Blood (`caps: []`) incremental GLR Tree-sitter runtime (`bts_runtime`).
 namespace bts_runtime
 
 /// Package semantic version.
 pub const VERSION: str = "0.1.0"
+
+/// Maximum uncompressed `.bstb` v2 payload accepted by `decompress_bstb` (64 MiB DoS cap).
+pub const MAX_BSTB_BYTES: u64 = 67_108_864u64
+
+/// Deterministic 128-bit `SipKey` for trusted bundled `.scm` queries (`caps: []`).
+/// For untrusted user-supplied `.scm` queries, callers should supply a caller-generated
+/// `std.crypto.SipKey` directly to `query_new_with_key` / `query_new_bytes_with_key`.
+pub fn default_query_key() -> std.crypto.SipKey {
+    std.crypto.SipKey.from_bytes([
+        0x42u8, 0x54u8, 0x53u8, 0x5Fu8, 0x51u8, 0x55u8, 0x45u8, 0x52u8,
+        0x59u8, 0x5Fu8, 0x4Bu8, 0x45u8, 0x59u8, 0x5Fu8, 0x56u8, 0x31u8,
+    ])
+}
+
+/// Compile a trusted bundled `.scm` query string using `default_query_key()` (`caps: []`).
+pub fn query_new_bundled(lang: Language, src: str) -> Query fails { BadQuery } {
+    query_new_with_key(lang, src, default_query_key())?
+}
+
+/// Decode an escape-free printable-ASCII Standard Base64 + Zstd `.bstb` v2 blob emitted by
+/// `tools/extract_bstb.py` into raw uncompressed `.bstb` v2 bytes (`caps: []`).
+pub fn decompress_bstb(encoded_ascii: str) -> Vec<u8> fails { BadTable } {
+    let encoded_bytes: [u8] = encoded_ascii
+    let .Ok(zstd_bytes) = try std.enc.base64_decode_vec(encoded_bytes, .Standard) else {
+        fail BadTable { msg: "invalid Base64 in .bstb payload" }
+    }
+    match (try std.compress.zstd.decompress(zstd_bytes, MAX_BSTB_BYTES)) {
+        .Ok(raw) => raw,
+        .Err(err) => fail BadTable { msg: "invalid Zstd stream in .bstb payload: ${std.text.show(err)}" },
+    }
+}
+
+/// Decompress a Standard Base64 + Zstd `.bstb` v2 blob and load it into a validated `Language`.
+pub fn load_language_bstb(encoded_ascii: str) -> Language fails { BadTable } {
+    let raw = decompress_bstb(encoded_ascii)?
+    load_language(raw)?
+}

@@ -1,0 +1,712 @@
+/// Unit and contract tests for `pkg/bts_runtime` (`REQ-15`):
+/// - Pure `caps: []` `.bstb` v2 decoding (`decompress_bstb` / `load_language_bstb`)
+/// - Pluggable stateful `ExternalScanner` with GLR fork/restore & `ExtBlob` state isolation
+/// - Column-sensitive `ExtLexer.get_column` (ASCII + UTF-8 + `FLAG_DEPENDS_ON_COL`)
+/// - Fresh & COW incremental parsing (`parse_fresh`, `parse_incremental_from`, `parse_incremental`)
+/// - Pure `SipKey`-seeded `TSQuery` + `QueryCursor` + predicate evaluation
+namespace bts_runtime
+
+// -----------------------------------------------------------------------------
+// Minimal deterministic `.bstb` v2 test builder helpers (pure Blood, caps: [])
+// -----------------------------------------------------------------------------
+
+priv fn rt_push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xFFu16).to_u8())
+    out.push(((v >> 8u16) & 0xFFu16).to_u8())
+}
+
+priv fn rt_push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn rt_push_str_len16(mut out: Vec<u8>, s: str) {
+    rt_push_u16_le(mut out, s.len().to_u16())
+    let bs: [u8] = s
+    out.push_bytes(bs)
+}
+
+priv fn rt_rle_encode(cells: [u16]) -> Vec<u16> {
+    let rle = Vec.new<u16>()
+    let i: u64 = 0
+    while i < cells.len() {
+        if cells[i] == 0u16 {
+            let run: u64 = 0
+            while i < cells.len() && cells[i] == 0u16 && run < 65535u64 {
+                run += 1
+                i += 1
+            }
+            rle.push(0u16)
+            rle.push(run.to_u16())
+        } else {
+            rle.push(cells[i])
+            i += 1
+        }
+    }
+    rle
+}
+
+priv fn rt_push_lex_state(
+    mut out: Vec<u8>,
+    acc: u16,
+    eof_a: u16,
+    na_def: u16,
+    rstart: u32,
+    rlen: u32,
+    astart: u32,
+    alen: u32,
+) {
+    rt_push_u16_le(mut out, acc)
+    rt_push_u16_le(mut out, eof_a)
+    rt_push_u16_le(mut out, na_def)
+    rt_push_u16_le(mut out, 0u16)
+    rt_push_u32_le(mut out, rstart)
+    rt_push_u32_le(mut out, rlen)
+    rt_push_u32_le(mut out, astart)
+    rt_push_u32_le(mut out, alen)
+}
+
+priv fn rt_push_ascii_run(mut out: Vec<u8>, lo: u8, hi: u8, act: u16) {
+    out.push(lo)
+    out.push(hi)
+    rt_push_u16_le(mut out, act)
+}
+
+priv fn rt_push_action_entry(mut out: Vec<u8>, start: u32, count: u8, reusable: u8) {
+    rt_push_u32_le(mut out, start)
+    out.push(count)
+    out.push(reusable)
+    out.push(0u8)
+    out.push(0u8)
+}
+
+priv fn rt_push_action_shift(mut out: Vec<u8>, state: u16, extra: bool, rep: bool) {
+    out.push(0u8)
+    let flags: u8 = (if extra { 1u8 } else { 0u8 }) | (if rep { 2u8 } else { 0u8 })
+    out.push(flags)
+    rt_push_u16_le(mut out, state)
+    rt_push_u16_le(mut out, 0u16)
+    rt_push_u16_le(mut out, 0u16)
+}
+
+priv fn rt_push_action_reduce(mut out: Vec<u8>, sym: u16, child_count: u8, prod_id: u16, dyn_prec: i16) {
+    out.push(1u8)
+    out.push(child_count)
+    rt_push_u16_le(mut out, sym)
+    rt_push_u16_le(mut out, prod_id)
+    rt_push_u16_le(mut out, dyn_prec.to_u16())
+}
+
+priv fn rt_push_action_accept(mut out: Vec<u8>) {
+    out.push(2u8)
+    out.push(0u8)
+    rt_push_u16_le(mut out, 0u16)
+    rt_push_u16_le(mut out, 0u16)
+    rt_push_u16_le(mut out, 0u16)
+}
+
+/// Build a valid `.bstb` v2 GLR grammar with stateful external scanner tokens to prove
+/// GLR branch fork/restore state isolation:
+///
+/// Symbols (8 total: 5 tokens + 3 nonterminals):
+///   0: end (EOF)
+///   1: ext_a (external token 0, visible+named) — scanned as 'a' updating state to tag 0xA1
+///   2: ext_b (external token 1, visible+named) — scanned as 'a' updating state to tag 0xB2
+///   3: check_a (external token 2, visible+named) — matches '!' ONLY when state tag == 0xA1
+///   4: check_b (external token 3, visible+named) — matches '?' ONLY when state tag == 0xB2
+///   5: doc (root, visible+named)
+///   6: branch_a (visible+named): ext_a check_a
+///   7: branch_b (visible+named): ext_b check_b
+///
+/// Wait: we create a GLR conflict on token `tok_x` (`'x'`) at state 1:
+///   State 1 on `tok_x`: [Shift(state 2), Shift(state 3)] -> FORKS 2 GSS branches!
+///   - Branch 1 (state 2): expects `ext_a` (ext_lex_state 1 -> valid=[1,0,0,0]) then `check_a` (ext_lex_state 3 -> valid=[0,0,1,0]) -> reduces `branch_a` -> `doc`
+///   - Branch 2 (state 3): expects `ext_b` (ext_lex_state 2 -> valid=[0,1,0,0]) then `check_b` (ext_lex_state 4 -> valid=[0,0,0,1]) -> reduces `branch_b` -> `doc`
+///
+/// Input `"xa!"` MUST fork at `'x'`, run `ext_a` (writes state `0xA1`) on branch 1 AND `ext_b`
+/// (writes state `0xB2`) on branch 2, and then at `'!'` restore `0xA1` for branch 1 (succeeds!)
+/// and `0xB2` for branch 2 (fails!), producing `(doc (branch_a (tok_x) (ext_a) (check_a)))`.
+/// Input `"xa?"` MUST restore `0xB2` for branch 2 (succeeds!) and `0xA1` for branch 1 (fails!),
+/// producing `(doc (branch_b (tok_x) (ext_b) (check_b)))`!
+///
+/// If GLR state restore is broken (branch 2 leaks into branch 1 or vice versa), `"xa!"` or `"xa?"` fails!
+priv fn rt_build_glr_ext_bstb() -> Vec<u8> {
+    // Symbols (9 total: 6 tokens + 3 nonterminals):
+    // 0: end, 1: tok_x ('x'), 2: ext_a (ext 0), 3: ext_b (ext 1), 4: check_a (ext 2), 5: check_b (ext 3)
+    // 6: doc, 7: branch_a, 8: branch_b
+    let sym_count: u32 = 9
+    let tok_count: u32 = 6
+    let ext_tok_count: u32 = 4
+    let ext_lex_states: u32 = 5
+    // States (10 total):
+    // 0: error
+    // 1: start -> on tok_x(1): GLR conflict [Shift(2), Shift(3)]?
+    // Wait: in Tree-sitter action lists, each action entry can have MULTIPLE Reduces + at most 1 Shift!
+    // To produce a genuine LR/GLR fork in Tree-sitter:
+    //   State 1 on tok_x(1): Shift(2)
+    //   State 2 on lookahead 'a' (or neutral tok_m 'm'):
+    //     Let's have tok_x(1) followed by GLR conflict:
+    //     branch_a ::= prefix_a ext_a check_a
+    //     branch_b ::= prefix_b ext_b check_b
+    //     prefix_a ::= tok_x   (Reduce sym 9 = prefix_a, count 1)
+    //     prefix_b ::= tok_x   (Reduce sym 10 = prefix_b, count 1)
+    //   In State 2 (after shifting tok_x), on lookahead `tok_m` (sym 2 = 'm'):
+    //     Action entry has TWO Reduces: [Reduce(prefix_a, 1), Reduce(prefix_b, 1)]!
+    //     That cleanly forks the GSS into 2 concurrent branches:
+    //       Branch 1: goto(1, prefix_a) = state 3 -> shifts tok_m -> state 5 -> ext_lex_state 1 (ext_a) -> state 7 -> ext_lex_state 3 (check_a) -> state 9 -> reduce branch_a -> doc
+    //       Branch 2: goto(1, prefix_b) = state 4 -> shifts tok_m -> state 6 -> ext_lex_state 2 (ext_b) -> state 8 -> ext_lex_state 4 (check_b) -> state 10 -> reduce branch_b -> doc
+    //
+    // Let's double check! Both branches sit at byte 2 (right after "xm") with DIFFERENT states (5 vs 6):
+    //   Branch 1 lexes `ext_a` at byte 2 -> sets scanner state to [0xA1, ...], advances to byte 3
+    //   Branch 2 lexes `ext_b` at byte 2 -> sets scanner state to [0xB2, ...], advances to byte 3
+    //   Then at byte 3 ('!' or '?'):
+    //     Branch 1 MUST deserialize [0xA1, ...] (NOT [0xB2, ...]!)
+    //     Branch 2 MUST deserialize [0xB2, ...] (NOT [0xA1, ...]!)
+    // That is a 100% authentic GLR external-scanner fork & state isolation test!
+
+    // Symbols (12 total: 7 tokens + 5 nonterminals):
+    // 0: end
+    // 1: tok_x ('x')
+    // 2: tok_m ('m')
+    // 3: ext_a (ext 0)
+    // 4: ext_b (ext 1)
+    // 5: check_a (ext 2)
+    // 6: check_b (ext 3)
+    // 7: doc
+    // 8: branch_a
+    // 9: branch_b
+    // 10: prefix_a
+    // 11: prefix_b
+    sym_count = 12
+    tok_count = 7
+    let state_count: u32 = 14
+    // States:
+    // 0: error
+    // 1: start: tok_x(1)->Shift(2); goto doc(7)->11, branch_a(8)->12, branch_b(9)->13, prefix_a(10)->3, prefix_b(11)->4
+    // 2: after tok_x: on tok_m(2)-> [Reduce(prefix_a,1), Reduce(prefix_b,1)]  <-- GLR FORK!
+    // 3: after prefix_a: on tok_m(2)-> Shift(5)
+    // 4: after prefix_b: on tok_m(2)-> Shift(6)
+    // 5: after prefix_a tok_m: ext_lex_state=1 (ext_a valid), on ext_a(3)-> Shift(7)
+    // 6: after prefix_b tok_m: ext_lex_state=2 (ext_b valid), on ext_b(4)-> Shift(8)
+    // 7: after ext_a: ext_lex_state=3 (check_a valid), on check_a(5)-> Shift(9)
+    // 8: after ext_b: ext_lex_state=4 (check_b valid), on check_b(6)-> Shift(10)
+    // 9: after check_a: on end(0)-> Reduce(branch_a, 4)
+    // 10: after check_b: on end(0)-> Reduce(branch_b, 4)
+    // 11: after doc: on end(0)-> Accept
+    // 12: after branch_a: on end(0)-> Reduce(doc, 1)
+    // 13: after branch_b: on end(0)-> Reduce(doc, 1)
+
+    let large_cells = Vec.filled<u16>((state_count * sym_count).to_u64(), 0u16)
+    let sc = sym_count.to_u64()
+    // Action entries:
+    // 0: empty (start=0, count=0)
+    // 1: Shift(2)          (idx 0)
+    // 2: GLR fork [Reduce(10,1), Reduce(11,1)] (idx 1, count 2)
+    // 3: Shift(5)          (idx 3)
+    // 4: Shift(6)          (idx 4)
+    // 5: Shift(7)          (idx 5)
+    // 6: Shift(8)          (idx 6)
+    // 7: Shift(9)          (idx 7)
+    // 8: Shift(10)         (idx 8)
+    // 9: Reduce(8, 4)      (idx 9)
+    // 10: Reduce(9, 4)     (idx 10)
+    // 11: Accept           (idx 11)
+    // 12: Reduce(7, 1)     (idx 12)
+    large_cells[1u64 * sc + 1u64] = 1u16
+    large_cells[1u64 * sc + 7u64] = 11u16
+    large_cells[1u64 * sc + 8u64] = 12u16
+    large_cells[1u64 * sc + 9u64] = 13u16
+    large_cells[1u64 * sc + 10u64] = 3u16
+    large_cells[1u64 * sc + 11u64] = 4u16
+    large_cells[2u64 * sc + 2u64] = 2u16
+    large_cells[3u64 * sc + 2u64] = 3u16
+    large_cells[4u64 * sc + 2u64] = 4u16
+    large_cells[5u64 * sc + 3u64] = 5u16
+    large_cells[6u64 * sc + 4u64] = 6u16
+    large_cells[7u64 * sc + 5u64] = 7u16
+    large_cells[8u64 * sc + 6u64] = 8u16
+    large_cells[9u64 * sc + 0u64] = 9u16
+    large_cells[10u64 * sc + 0u64] = 10u16
+    large_cells[11u64 * sc + 0u64] = 11u16
+    large_cells[12u64 * sc + 0u64] = 12u16
+    large_cells[13u64 * sc + 0u64] = 12u16
+
+    let large_rle = rt_rle_encode(large_cells)
+
+    let out = Vec.with_capacity<u8>(2048)
+    // Magic + 27 u32 header fields (112 bytes total)
+    out.push('B'); out.push('S'); out.push('T'); out.push('B')
+    rt_push_u32_le(mut out, 2u32) // version
+    rt_push_u32_le(mut out, 15u32) // abi_version
+    rt_push_u32_le(mut out, sym_count) // symbol_count
+    rt_push_u32_le(mut out, 0u32) // alias_count
+    rt_push_u32_le(mut out, tok_count) // token_count
+    rt_push_u32_le(mut out, ext_tok_count) // external_token_count
+    rt_push_u32_le(mut out, ext_lex_states) // external_lex_state_count
+    rt_push_u32_le(mut out, state_count) // state_count
+    rt_push_u32_le(mut out, state_count) // large_state_count (all large)
+    rt_push_u32_le(mut out, 1u32) // field_count (1 field: "body")
+    rt_push_u32_le(mut out, 2u32) // production_id_count (0, 1)
+    rt_push_u32_le(mut out, 0u32) // max_alias_seq_len
+    rt_push_u32_le(mut out, 4u32) // main_lex state_count (0: start, 1: eof, 2: 'x', 3: 'm')
+    rt_push_u32_le(mut out, 5u32) // main_lex ascii_run_count
+    rt_push_u32_le(mut out, 0u32) // main_lex range_count
+    rt_push_u32_le(mut out, 0u32) // kw_lex state_count
+    rt_push_u32_le(mut out, 0u32) // kw_lex ascii_run_count
+    rt_push_u32_le(mut out, 0u32) // kw_lex range_count
+    rt_push_u32_le(mut out, 0u32) // keyword_capture_token
+    rt_push_u32_le(mut out, 0u32) // rw_set_count
+    rt_push_u32_le(mut out, 0u32) // max_rw_size
+    rt_push_u32_le(mut out, 13u32) // action_entry_count
+    rt_push_u32_le(mut out, 13u32) // action_item_count
+    rt_push_u32_le(mut out, 1u32) // fme_count
+    rt_push_u32_le(mut out, 0u32) // small_table_len
+    rt_push_u32_le(mut out, large_rle.len().to_u32()) // large_rle_len
+    rt_push_u32_le(mut out, 0u32) // flags
+
+    rt_push_str_len16(mut out, "glr_ext_test")
+
+    for w in large_rle { rt_push_u16_le(mut out, w) }
+
+    // symbol_meta (12 bytes)
+    out.push(0u8) // 0: end (hidden)
+    out.push(META_VISIBLE | META_NAMED) // 1: tok_x
+    out.push(META_VISIBLE | META_NAMED) // 2: tok_m
+    out.push(META_VISIBLE | META_NAMED) // 3: ext_a
+    out.push(META_VISIBLE | META_NAMED) // 4: ext_b
+    out.push(META_VISIBLE | META_NAMED) // 5: check_a
+    out.push(META_VISIBLE | META_NAMED) // 6: check_b
+    out.push(META_VISIBLE | META_NAMED) // 7: doc
+    out.push(META_VISIBLE | META_NAMED) // 8: branch_a
+    out.push(META_VISIBLE | META_NAMED) // 9: branch_b
+    out.push(META_VISIBLE | META_NAMED) // 10: prefix_a
+    out.push(META_VISIBLE | META_NAMED) // 11: prefix_b
+
+    // sym_names (12)
+    rt_push_str_len16(mut out, "end")
+    rt_push_str_len16(mut out, "tok_x")
+    rt_push_str_len16(mut out, "tok_m")
+    rt_push_str_len16(mut out, "ext_a")
+    rt_push_str_len16(mut out, "ext_b")
+    rt_push_str_len16(mut out, "check_a")
+    rt_push_str_len16(mut out, "check_b")
+    rt_push_str_len16(mut out, "doc")
+    rt_push_str_len16(mut out, "branch_a")
+    rt_push_str_len16(mut out, "branch_b")
+    rt_push_str_len16(mut out, "prefix_a")
+    rt_push_str_len16(mut out, "prefix_b")
+
+    // field_names (field_count + 1 = 2)
+    rt_push_str_len16(mut out, "")
+    rt_push_str_len16(mut out, "body")
+
+    // field_map_slices (2): prod 0 empty, prod 1 has 1 entry (child 2 = ext_a/ext_b -> field 1 "body")
+    rt_push_u16_le(mut out, 0u16); rt_push_u16_le(mut out, 0u16)
+    rt_push_u16_le(mut out, 0u16); rt_push_u16_le(mut out, 1u16)
+
+    // field_map_entries (1): field_id=1, child_index=2, inherited=0
+    rt_push_u16_le(mut out, 1u16); out.push(2u8); out.push(0u8)
+
+    // lex_modes (14 states): (lex_state, ext_lex_state, rws)
+    for st in 0u32..state_count {
+        let em: u16 = if st == 5u32 {
+            1u16
+        } else if st == 6u32 {
+            2u16
+        } else if st == 7u32 {
+            3u16
+        } else if st == 8u32 {
+            4u16
+        } else {
+            0u16
+        }
+        rt_push_u16_le(mut out, 0u16)
+        rt_push_u16_le(mut out, em)
+        rt_push_u16_le(mut out, 0u16)
+    }
+
+    // action_entries (13)
+    rt_push_action_entry(mut out, 0u32, 0u8, 0u8) // 0: empty
+    rt_push_action_entry(mut out, 0u32, 1u8, 1u8) // 1: Shift(2)
+    rt_push_action_entry(mut out, 1u32, 2u8, 0u8) // 2: GLR fork
+    rt_push_action_entry(mut out, 3u32, 1u8, 1u8) // 3: Shift(5)
+    rt_push_action_entry(mut out, 4u32, 1u8, 1u8) // 4: Shift(6)
+    rt_push_action_entry(mut out, 5u32, 1u8, 0u8) // 5: Shift(7)
+    rt_push_action_entry(mut out, 6u32, 1u8, 0u8) // 6: Shift(8)
+    rt_push_action_entry(mut out, 7u32, 1u8, 0u8) // 7: Shift(9)
+    rt_push_action_entry(mut out, 8u32, 1u8, 0u8) // 8: Shift(10)
+    rt_push_action_entry(mut out, 9u32, 1u8, 0u8) // 9: Reduce(8, 4)
+    rt_push_action_entry(mut out, 10u32, 1u8, 0u8) // 10: Reduce(9, 4)
+    rt_push_action_entry(mut out, 11u32, 1u8, 0u8) // 11: Accept
+    rt_push_action_entry(mut out, 12u32, 1u8, 0u8) // 12: Reduce(7, 1)
+
+    // actions (13)
+    rt_push_action_shift(mut out, 2u16, false, false) // 0
+    rt_push_action_reduce(mut out, 10u16, 1u8, 0u16, 0i16) // 1: prefix_a
+    rt_push_action_reduce(mut out, 11u16, 1u8, 0u16, 0i16) // 2: prefix_b
+    rt_push_action_shift(mut out, 5u16, false, false) // 3
+    rt_push_action_shift(mut out, 6u16, false, false) // 4
+    rt_push_action_shift(mut out, 7u16, false, false) // 5
+    rt_push_action_shift(mut out, 8u16, false, false) // 6
+    rt_push_action_shift(mut out, 9u16, false, false) // 7
+    rt_push_action_shift(mut out, 10u16, false, false) // 8
+    rt_push_action_reduce(mut out, 8u16, 4u8, 1u16, 0i16) // 9: branch_a (prod 1 has field "body" on child 2)
+    rt_push_action_reduce(mut out, 9u16, 4u8, 1u16, 0i16) // 10: branch_b (prod 1)
+    rt_push_action_accept(mut out) // 11
+    rt_push_action_reduce(mut out, 7u16, 1u8, 0u16, 0i16) // 12: doc
+
+    // main_lex DFA (4 states, 5 ascii runs, 0 unicode ranges)
+    // state 0: skip ws (' ', '\t', '\n', '\r') -> 0|SKIP, 'm' -> 3, 'x' -> 2, eof -> 1
+    // state 1: accept SYM_EOF (0)
+    // state 2: accept tok_x (1)
+    // state 3: accept tok_m (2)
+    rt_push_lex_state(mut out, LEX_NO_ACCEPT, 1u16, LEX_NO_TRANS, 0u32, 0u32, 0u32, 5u32)
+    rt_push_lex_state(mut out, SYM_EOF, LEX_NO_TRANS, LEX_NO_TRANS, 0u32, 0u32, 0u32, 0u32)
+    rt_push_lex_state(mut out, 1u16, LEX_NO_TRANS, LEX_NO_TRANS, 0u32, 0u32, 0u32, 0u32)
+    rt_push_lex_state(mut out, 2u16, LEX_NO_TRANS, LEX_NO_TRANS, 0u32, 0u32, 0u32, 0u32)
+    // 5 strictly increasing ascii runs for state 0:
+    rt_push_ascii_run(mut out, 9u8, 10u8, 0u16 | LEX_SKIP_FLAG) // \t, \n
+    rt_push_ascii_run(mut out, 13u8, 13u8, 0u16 | LEX_SKIP_FLAG) // \r
+    rt_push_ascii_run(mut out, 32u8, 32u8, 0u16 | LEX_SKIP_FLAG) // ' '
+    rt_push_ascii_run(mut out, 'm', 'm', 3u16)
+    rt_push_ascii_run(mut out, 'x', 'x', 2u16)
+
+    // ext_symbol_map (4 u16): ext 0->3, ext 1->4, ext 2->5, ext 3->6
+    rt_push_u16_le(mut out, 3u16)
+    rt_push_u16_le(mut out, 4u16)
+    rt_push_u16_le(mut out, 5u16)
+    rt_push_u16_le(mut out, 6u16)
+
+    // ext_states (5 * 4 = 20 bytes)
+    // state 0: [0,0,0,0]
+    out.push(0u8); out.push(0u8); out.push(0u8); out.push(0u8)
+    // state 1: [1,0,0,0] (ext_a)
+    out.push(1u8); out.push(0u8); out.push(0u8); out.push(0u8)
+    // state 2: [0,1,0,0] (ext_b)
+    out.push(0u8); out.push(1u8); out.push(0u8); out.push(0u8)
+    // state 3: [0,0,1,0] (check_a)
+    out.push(0u8); out.push(0u8); out.push(1u8); out.push(0u8)
+    // state 4: [0,0,0,1] (check_b)
+    out.push(0u8); out.push(0u8); out.push(0u8); out.push(1u8)
+
+    out
+}
+
+/// Custom stateful `ExternalScanner` storing a configurable payload blob (tests both small
+/// GLR branch-isolated states AND multi-kilobyte `ExtBlob` snapshots).
+@derive(Copy)
+priv struct GlrTestScanner {
+    priv tag: u8
+    priv col_seen: u32
+    priv pad_len: u32
+}
+
+impl ExternalScanner for GlrTestScanner {
+    fn reset(mut s: GlrTestScanner) {
+        s.tag = 0u8
+        s.col_seen = 0u32
+    }
+
+    fn serialize(s: GlrTestScanner, mut buf: Vec<u8>) {
+        buf.clear()
+        if s.tag == 0u8 {
+            return
+        }
+        buf.push(s.tag)
+        buf.push((s.col_seen & 0xFFu32).to_u8())
+        let k: u32 = 0u32
+        while k < s.pad_len {
+            buf.push((s.tag ^ (k & 0xFFu32).to_u8()))
+            k += 1u32
+        }
+    }
+
+    fn deserialize(mut s: GlrTestScanner, bytes: [u8]) {
+        if bytes.len() == 0 {
+            s.tag = 0u8
+            s.col_seen = 0u32
+            return
+        }
+        s.tag = bytes[0]
+        s.col_seen = if bytes.len() > 1 { bytes[1].to_u32() } else { 0u32 }
+    }
+
+    fn scan(mut s: GlrTestScanner, valid_symbols: [u8], mut lexer: ExtLexer, src: [u8]) -> bool {
+        while !lexer.eof() && (lexer.lookahead() == 32u32 || lexer.lookahead() == 10u32) {
+            lexer.advance(src, true)
+        }
+        if lexer.eof() {
+            return false
+        }
+        if ext_valid(valid_symbols, 0u16) && lexer.lookahead() == 97u32 {
+            // 'a' -> ext_a, sets tag = 0xA1 and records column
+            s.col_seen = lexer.get_column(src)
+            lexer.advance(src, false)
+            lexer.mark_end()
+            lexer.set_result_symbol(0u16)
+            s.tag = 0xA1u8
+            return true
+        }
+        if ext_valid(valid_symbols, 1u16) && lexer.lookahead() == 97u32 {
+            // 'a' -> ext_b, sets tag = 0xB2 and records column
+            s.col_seen = lexer.get_column(src)
+            lexer.advance(src, false)
+            lexer.mark_end()
+            lexer.set_result_symbol(1u16)
+            s.tag = 0xB2u8
+            return true
+        }
+        if ext_valid(valid_symbols, 2u16) && s.tag == 0xA1u8 && lexer.lookahead() == 33u32 {
+            // '!' -> check_a ONLY if GLR restored tag == 0xA1
+            lexer.advance(src, false)
+            lexer.mark_end()
+            lexer.set_result_symbol(2u16)
+            s.tag = 0u8
+            return true
+        }
+        if ext_valid(valid_symbols, 3u16) && s.tag == 0xB2u8 && lexer.lookahead() == 63u32 {
+            // '?' -> check_b ONLY if GLR restored tag == 0xB2
+            lexer.advance(src, false)
+            lexer.mark_end()
+            lexer.set_result_symbol(3u16)
+            s.tag = 0u8
+            return true
+        }
+        false
+    }
+}
+
+priv fn rt_sexp_of(tree: Tree, lang: Language) -> str {
+    let out = std.bytes.Bytes.new()
+    write_sexp(tree, lang, mut out)
+    let .Ok(s) = try out.to_str() else { return "" }
+    s
+}
+
+test "decompress_bstb and load_language_bstb round-trip Zstd Base64 and reject corrupt inputs" {
+    let raw = rt_build_glr_ext_bstb()
+    let comp = std.compress.zstd.compress(raw)
+    let b64 = std.enc.base64_str(comp, .Standard)
+
+    let decoded = decompress_bstb(b64)?
+    assert decoded.len() == raw.len()
+    assert std.bytes.eq(decoded, raw)
+
+    let lang = load_language_bstb(b64)?
+    assert lang_abi_version(lang) == 15u32
+    assert lang_name_eq(lang, "glr_ext_test")
+    assert lang_symbol_count(lang) == 12u32
+
+    // Invalid Base64 fails BadTable cleanly.
+    let bad_b64 = try decompress_bstb("!!!not-valid-base64!!!")
+    assert bad_b64.is_err()
+
+    // Valid Base64 of non-Zstd bytes fails BadTable cleanly.
+    let bad_zstd_b64 = std.enc.base64_str("not a zstd frame", .Standard)
+    let bad_zstd = try decompress_bstb(bad_zstd_b64)
+    assert bad_zstd.is_err()
+
+    // Bad magic in raw table fails BadTable cleanly.
+    let bad_magic = raw.clone()
+    bad_magic[0] = 'X'
+    let res_magic = try load_language(bad_magic)
+    assert res_magic.is_err()
+
+    // Unsupported ABI 13 rejected cleanly.
+    let bad_abi = raw.clone()
+    bad_abi[8] = 13u8
+    let res_abi = try load_language(bad_abi)
+    assert res_abi.is_err()
+}
+
+test "pluggable stateful ExternalScanner isolates per-branch GLR state across forks and large ExtBlobs" {
+    let raw = rt_build_glr_ext_bstb()
+    let lang = load_language(raw)?
+    let p = parser_new()
+
+    // Branch A wins: "x m a !"
+    let sc_a = GlrTestScanner { tag: 0u8, col_seen: 0u32, pad_len: 0u32 }
+    let src_a: [u8] = "x m a !"
+    let tree_a = parse_fresh(mut p, lang, mut sc_a, src_a)
+    let sexp_a = rt_sexp_of(tree_a, lang)
+    assert sexp_a == "(doc (branch_a (prefix_a (tok_x)) (tok_m) body: (ext_a) (check_a)))"
+
+    // Branch B wins: "x m a ?"
+    let sc_b = GlrTestScanner { tag: 0u8, col_seen: 0u32, pad_len: 0u32 }
+    let src_b: [u8] = "x m a ?"
+    let tree_b = parse_fresh(mut p, lang, mut sc_b, src_b)
+    let sexp_b = rt_sexp_of(tree_b, lang)
+    assert sexp_b == "(doc (branch_b (prefix_b (tok_x)) (tok_m) body: (ext_b) (check_b)))"
+
+    // Large 4096-byte and max 65535-byte ExtBlob states per GLR branch round-trip cleanly.
+    let sc_big = GlrTestScanner { tag: 0u8, col_seen: 0u32, pad_len: 4096u32 }
+    let tree_big = parse_fresh(mut p, lang, mut sc_big, src_b)
+    assert rt_sexp_of(tree_big, lang) == sexp_b
+
+    // 65533 + 2 header bytes = exact 65535-byte ExtBlob ceiling.
+    let sc_max = GlrTestScanner { tag: 0u8, col_seen: 0u32, pad_len: 65533u32 }
+    let tree_max = parse_fresh(mut p, lang, mut sc_max, src_a)
+    assert rt_sexp_of(tree_max, lang) == sexp_a
+
+    // Incremental COW edit changing '!' -> '?' flips branch A -> branch B cleanly.
+    let sc_inc = GlrTestScanner { tag: 0u8, col_seen: 0u32, pad_len: 32u32 }
+    let tree_inc = parse_fresh(mut p, lang, mut sc_inc, src_a)
+    let old_root = tree_root(tree_inc) ?? NODE_NONE
+    assert old_root != NODE_NONE
+    let edit = InputEdit {
+        start_byte: 6u32,
+        old_end_byte: 7u32,
+        new_end_byte: 7u32,
+        start_point: Point { row: 0u32, col: 6u32 },
+        old_end_point: Point { row: 0u32, col: 7u32 },
+        new_end_point: Point { row: 0u32, col: 7u32 },
+    }
+    let edited_root = parser_edit_tree(mut p, mut tree_inc, old_root, edit)
+    let new_root = parse_incremental_from(mut p, mut tree_inc, lang, mut sc_inc, src_b, edited_root)
+    let out_old = std.bytes.Bytes.new()
+    write_sexp_root(tree_inc, old_root, lang, mut out_old)
+    let out_new = std.bytes.Bytes.new()
+    write_sexp_root(tree_inc, new_root, lang, mut out_new)
+    assert out_old.to_str()? == sexp_a
+    assert out_new.to_str()? == sexp_b
+}
+
+test "ExtLexer.get_column computes exact UTF-32 columns on ASCII and multi-byte lines" {
+    // Line 0: "ab\n", Line 1: "  éx" (bytes: ' ' (3), ' ' (4), 0xC3 0xA9 (5..7), 'x' (7))
+    let src: [u8] = "ab\n  \u{00e9}x"
+    let lex_mid = ext_lexer_start(src, 7u32)
+    assert lex_mid.lookahead() == 'x'
+    assert lex_mid.get_column(src) == 3u32
+
+    // Starting at byte 0 and advancing across newline tracks column accurately too.
+    let lex0 = ext_lexer_start(src, 0u32)
+    assert lex0.is_at_included_range_start()
+    assert lex0.get_column(src) == 0u32
+    lex0.advance(src, false) // 'a'
+    lex0.advance(src, false) // 'b'
+    lex0.advance(src, false) // '\n'
+    assert lex0.get_column(src) == 0u32
+    lex0.advance(src, false) // ' '
+    lex0.advance(src, false) // ' '
+    lex0.advance(src, false) // 'é'
+    assert lex0.get_column(src) == 3u32
+    assert lex0.lookahead() == 'x'
+}
+
+test "pure SipKey-seeded TSQuery compiles and evaluates captures, fields, and predicates" {
+    let raw = rt_build_glr_ext_bstb()
+    let lang = load_language(raw)?
+    let p = parser_new()
+    let sc = GlrTestScanner { tag: 0u8, col_seen: 0u32, pad_len: 0u32 }
+    let src: [u8] = "x m a !"
+    let tree = parse_fresh(mut p, lang, mut sc, src)
+
+    let q_src = "(branch_a body: (ext_a) @body (check_a) @tail (#eq? @body \"a\"))"
+    let q1 = query_new_bundled(lang, q_src)?
+    let custom_key = std.crypto.SipKey.from_bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+    let q2 = query_new_with_key(lang, q_src, custom_key)?
+    assert query_pattern_count(q1) == 1u32
+    assert query_capture_count(q1) == 2u32
+    assert query_capture_count(q2) == 2u32
+
+    let cursor = query_cursor_new()
+    query_cursor_exec_root(mut cursor, tree)
+    let matched = 0u32
+    while query_cursor_next_match(mut cursor, q1, tree, lang) is .Some(m) {
+        let caps = query_cursor_captures(cursor, m)
+        assert query_eval_exact_predicates(q1, m.pattern, caps, src)
+        assert caps.len() == 2u64
+        assert caps[0].node.start_byte == 4u32 && caps[0].node.end_byte == 5u32
+        assert caps[1].node.start_byte == 6u32 && caps[1].node.end_byte == 7u32
+        matched += 1u32
+    }
+    assert matched == 1u32
+
+    // Negative #eq? predicate rejects cleanly.
+    let q_neg = query_new_with_key(lang, "(branch_a body: (ext_a) @body (#eq? @body \"z\"))", default_query_key())?
+    query_cursor_exec_root(mut cursor, tree)
+    let neg_passed = 0u32
+    while query_cursor_next_match(mut cursor, q_neg, tree, lang) is .Some(m) {
+        let caps = query_cursor_captures(cursor, m)
+        if query_eval_exact_predicates(q_neg, m.pattern, caps, src) {
+            neg_passed += 1u32
+        }
+    }
+    assert neg_passed == 0u32
+
+    // Invalid syntax returns BadQuery.
+    let bad = try query_new_bundled(lang, "(nonexistent_node_type) @x")
+    assert bad.is_err()
+}
+
+/// Non-Copy affine `ExternalScanner` owning a heap `Vec<u8>` stack (mirrors Python/Markdown/YAML scanners).
+priv struct AffineStackScanner {
+    priv stack: Vec<u8>
+}
+
+impl ExternalScanner for AffineStackScanner {
+    fn reset(mut s: AffineStackScanner) {
+        s.stack.clear()
+    }
+
+    fn serialize(s: AffineStackScanner, mut buf: Vec<u8>) {
+        buf.clear()
+        buf.append_copy(s.stack)
+    }
+
+    fn deserialize(mut s: AffineStackScanner, bytes: [u8]) {
+        s.stack.clear()
+        s.stack.push_bytes(bytes)
+    }
+
+    fn scan(mut s: AffineStackScanner, valid_symbols: [u8], mut lexer: ExtLexer, src: [u8]) -> bool {
+        while !lexer.eof() && lexer.lookahead() == 32u32 {
+            lexer.advance(src, true)
+        }
+        if lexer.eof() {
+            return false
+        }
+        if ext_valid(valid_symbols, 0u16) && lexer.lookahead() == 'a' {
+            lexer.advance(src, false)
+            lexer.mark_end()
+            lexer.set_result_symbol(0u16)
+            s.stack.push(0xA1u8)
+            return true
+        }
+        if ext_valid(valid_symbols, 1u16) && lexer.lookahead() == 'a' {
+            lexer.advance(src, false)
+            lexer.mark_end()
+            lexer.set_result_symbol(1u16)
+            s.stack.push(0xB2u8)
+            return true
+        }
+        if ext_valid(valid_symbols, 2u16) && s.stack.len() > 0 && s.stack[s.stack.len() - 1] == 0xA1u8 && lexer.lookahead() == '!' {
+            lexer.advance(src, false)
+            lexer.mark_end()
+            lexer.set_result_symbol(2u16)
+            s.stack.truncate(s.stack.len() - 1)
+            return true
+        }
+        if ext_valid(valid_symbols, 3u16) && s.stack.len() > 0 && s.stack[s.stack.len() - 1] == 0xB2u8 && lexer.lookahead() == '?' {
+            lexer.advance(src, false)
+            lexer.mark_end()
+            lexer.set_result_symbol(3u16)
+            s.stack.truncate(s.stack.len() - 1)
+            return true
+        }
+        false
+    }
+}
+
+test "non-Copy heap-owning ExternalScanner works across GLR forks and serialize-deserialize round-trips" {
+    let raw = rt_build_glr_ext_bstb()
+    let lang = load_language(raw)?
+    let p = parser_new()
+    let sc = AffineStackScanner { stack: [] }
+    let t_a = parse_fresh(mut p, lang, mut sc, "x m a !")
+    assert rt_sexp_of(t_a, lang) == "(doc (branch_a (prefix_a (tok_x)) (tok_m) body: (ext_a) (check_a)))"
+    let t_b = parse_fresh(mut p, lang, mut sc, "x m a ?")
+    assert rt_sexp_of(t_b, lang) == "(doc (branch_b (prefix_b (tok_x)) (tok_m) body: (ext_b) (check_b)))"
+}

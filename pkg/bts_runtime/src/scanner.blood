@@ -1,0 +1,274 @@
+/// Pluggable external scanner interface and UTF-8 `ExtLexer` cursor (`caps: []`, zero `unsafe`).
+namespace bts_runtime
+
+/// Decoded UTF-8 Unicode scalar from `src` at a byte offset.
+@derive(Copy, std.Eq, std.Show)
+pub struct Utf8Char {
+    pub cp: u32
+    pub width: u32
+    pub valid: bool
+}
+
+/// Decodes a non-ASCII UTF-8 scalar at `src[pos]` via `std.bytes.decode_utf8_at`.
+/// On malformed or truncated input, returns `U+FFFD` (`valid: false`) and consumes one byte.
+@cold
+priv fn decode_utf8_non_ascii(src: [u8], pos: u64) -> Utf8Char {
+    let dec = std.bytes.decode_utf8_at(src, pos)
+        ?? return Utf8Char { cp: 65533u32, width: 1u32, valid: false }
+    Utf8Char { cp: dec.c, width: dec.len.to_u32(), valid: true }
+}
+
+/// Decodes the UTF-8 scalar at `src[pos]`.
+@inline
+pub fn decode_utf8(src: [u8], pos: u64) -> Utf8Char {
+    let len = src.len()
+    if pos >= len {
+        return Utf8Char { cp: 65533u32, width: 0u32, valid: false }
+    }
+    let b0 = src[pos]
+    if b0 < 128u8 {
+        return Utf8Char { cp: b0.to_u32(), width: 1u32, valid: true }
+    }
+    decode_utf8_non_ascii(src, pos)
+}
+
+/// Cursor passed to `ExternalScanner.scan` mirroring Tree-sitter's `TSLexer`.
+/// Supports UTF-8 lookahead, `advance(src, skip)`, `mark_end()`, `get_column(src)`,
+/// `is_at_included_range_start()`, and `set_result_symbol(sym)`.
+@derive(Copy)
+pub struct ExtLexer {
+    priv pos: u32
+    priv start_pos: u32
+    priv tok_start: u32
+    priv tok_end: u32
+    priv has_mark_end: bool
+    priv did_get_column: bool
+    priv lookahead: u32
+    priv lookahead_width: u32
+    priv lookahead_valid: bool
+    priv at_eof: bool
+    pub result_symbol: u16
+    priv row: u32
+    priv line_start: u32
+    priv tok_start_row: u32
+    priv tok_start_ls: u32
+    priv tok_end_row: u32
+    priv tok_end_ls: u32
+}
+
+/// Pluggable external scanner interface for Tree-sitter grammars (`caps: []`, zero `unsafe`).
+///
+/// Every stateful scanner MUST produce deterministic `0..=65535`-byte `serialize` snapshots
+/// and restore exact state in `deserialize` (treating empty `bytes` as initial/reset state)
+/// with zero global mutable state so GLR forks and incremental COW edits match fresh parses
+/// byte-for-byte.
+pub trait ExternalScanner {
+    /// Reset scanner state to initial start-of-file state.
+    fn reset(mut s: Self)
+    /// Serialize scanner state into `buf` (cleared before call; at most 65,535 bytes).
+    fn serialize(s: Self, mut buf: Vec<u8>)
+    /// Restore scanner state from a prior GLR branch snapshot (`bytes` is empty for initial state).
+    fn deserialize(mut s: Self, bytes: [u8])
+    /// Attempt to scan one external token at `lexer` given `valid_symbols` (`0`/`1` byte flags
+    /// indexed by external token index `0..external_token_count`). Set `lexer.result_symbol`
+    /// (or call `lexer.set_result_symbol(sym)`) and return `true` on match.
+    fn scan(mut s: Self, valid_symbols: [u8], mut lexer: ExtLexer, src: [u8]) -> bool
+}
+
+/// Zero-size no-op `ExternalScanner` for scanner-free grammars (`json`, `wgsl`, `c`, `go`, `diff`).
+@derive(Copy, std.Eq, std.Show)
+pub struct NoScanner {}
+
+impl ExternalScanner for NoScanner {
+    @inline(always)
+    fn reset(mut _s: NoScanner) {}
+
+    @inline(always)
+    fn serialize(_s: NoScanner, mut buf: Vec<u8>) {
+        buf.clear()
+    }
+
+    @inline(always)
+    fn deserialize(mut _s: NoScanner, _bytes: [u8]) {}
+
+    @inline(always)
+    fn scan(mut _s: NoScanner, _valid_symbols: [u8], mut _lexer: ExtLexer, _src: [u8]) -> bool {
+        false
+    }
+}
+
+/// Check whether external token `idx` is valid in `valid_symbols`.
+@inline(always)
+pub fn ext_valid(valid_symbols: [u8], idx: u16) -> bool {
+    let i = idx.to_u64()
+    i < valid_symbols.len() && valid_symbols[i] != 0u8
+}
+
+/// Current UTF-32 lookahead code point (`0` at EOF or on an embedded NUL byte; check `eof()` to distinguish).
+@inline(always)
+pub fn ExtLexer.lookahead(lex: ExtLexer) -> u32 {
+    lex.lookahead
+}
+
+/// Return `true` when the lexer has reached the end of `src`.
+@inline(always)
+pub fn ExtLexer.eof(lex: ExtLexer) -> bool {
+    lex.at_eof
+}
+
+/// Current byte offset in `src`.
+@inline(always)
+pub fn ExtLexer.pos(lex: ExtLexer) -> u32 {
+    lex.pos
+}
+
+/// Byte offset where the scanned token starts (advanced by `advance(src, true)`).
+@inline(always)
+pub fn ExtLexer.tok_start(lex: ExtLexer) -> u32 {
+    lex.tok_start
+}
+
+/// Byte offset marked by `mark_end()`.
+@inline(always)
+pub fn ExtLexer.tok_end(lex: ExtLexer) -> u32 {
+    lex.tok_end
+}
+
+/// Set the external token index (in `0..external_token_count`) returned on a successful scan.
+@inline(always)
+pub fn ExtLexer.set_result_symbol(mut lex: ExtLexer, sym: u16) {
+    lex.result_symbol = sym
+}
+
+/// Return `true` when the lexer is at byte 0 (start of the single full-document included range).
+@inline(always)
+pub fn ExtLexer.is_at_included_range_start(lex: ExtLexer) -> bool {
+    lex.pos == 0u32
+}
+
+/// Advance the lexer by one UTF-8 scalar. When `skip` is `true`, advances the token start as well
+/// (leading whitespace/trivia); when `false`, includes the scalar in the token.
+@inline
+pub fn ExtLexer.advance(mut lex: ExtLexer, src: [u8], skip: bool) {
+    ext_advance(mut lex, src, skip)
+}
+
+/// Mark the current lexer position as the end of the token being scanned.
+@inline
+pub fn ExtLexer.mark_end(mut lex: ExtLexer) {
+    ext_mark_end(mut lex)
+}
+
+/// Compute the 0-based UTF-32 code-point column of `lex` on its current line (matching C
+/// `ts_lexer_get_column`) and record column dependence (`FLAG_DEPENDS_ON_COL`) for incremental reuse.
+pub fn ExtLexer.get_column(mut lex: ExtLexer, src: [u8]) -> u32 {
+    lex.did_get_column = true
+    let goal = lex.pos.to_u64()
+    let clamped_goal = if goal > src.len() { src.len() } else { goal }
+    let line_start: u64 = if lex.row > 0u32 {
+        let ls = lex.line_start.to_u64()
+        if ls <= clamped_goal { ls } else { clamped_goal }
+    } else if clamped_goal == 0u64 {
+        0u64
+    } else {
+        match std.bytes.rfind_byte(src[0u64..clamped_goal], '\n') {
+            .Some(nl) => nl + 1u64,
+            .None => 0u64,
+        }
+    }
+    let all_ascii = true
+    let k = line_start
+    while k < clamped_goal {
+        if src[k] >= 128u8 {
+            all_ascii = false
+            break
+        }
+        k += 1u64
+    }
+    if all_ascii {
+        return (clamped_goal - line_start).to_u32()
+    }
+    let col: u32 = 0u32
+    let p = line_start
+    while p < clamped_goal {
+        let ch = decode_utf8(src, p)
+        let w = if ch.width > 0u32 { ch.width.to_u64() } else { 1u64 }
+        p += w
+        col += 1u32
+    }
+    col
+}
+
+@inline
+priv fn ext_lexer_load(mut lex: ExtLexer, src: [u8]) {
+    if lex.pos.to_u64() >= src.len() {
+        lex.lookahead = 0u32
+        lex.lookahead_width = 0u32
+        lex.lookahead_valid = true
+        lex.at_eof = true
+    } else {
+        let ch = decode_utf8(src, lex.pos.to_u64())
+        lex.lookahead = ch.cp
+        lex.lookahead_width = ch.width
+        lex.lookahead_valid = ch.valid
+        lex.at_eof = false
+    }
+}
+
+/// Construct an `ExtLexer` positioned at `start_pos` in `src` (skipping a UTF-8 BOM at byte 0).
+@inline
+pub fn ext_lexer_start(src: [u8], start_pos: u32) -> ExtLexer {
+    let lex = ExtLexer {
+        pos: start_pos,
+        start_pos: start_pos,
+        tok_start: start_pos,
+        tok_end: start_pos,
+        has_mark_end: false,
+        did_get_column: false,
+        lookahead: 0u32,
+        lookahead_width: 0u32,
+        lookahead_valid: true,
+        at_eof: false,
+        result_symbol: 0u16,
+        row: 0u32,
+        line_start: start_pos,
+        tok_start_row: 0u32,
+        tok_start_ls: start_pos,
+        tok_end_row: 0u32,
+        tok_end_ls: start_pos,
+    }
+    ext_lexer_load(mut lex, src)
+    // Match ts_lexer_start: skip UTF-8 BOM (U+FEFF) at byte 0.
+    if lex.pos == 0u32 && !lex.at_eof && lex.lookahead == 65279u32 {
+        ext_advance(mut lex, src, true)
+    }
+    lex
+}
+
+@inline
+priv fn ext_advance(mut lex: ExtLexer, src: [u8], skip: bool) {
+    if lex.at_eof {
+        return
+    }
+    if lex.lookahead == 10u32 {
+        lex.row += 1u32
+        lex.pos += lex.lookahead_width
+        lex.line_start = lex.pos
+    } else {
+        lex.pos += lex.lookahead_width
+    }
+    if skip {
+        lex.tok_start = lex.pos
+        lex.tok_start_row = lex.row
+        lex.tok_start_ls = lex.line_start
+    }
+    ext_lexer_load(mut lex, src)
+}
+
+@inline
+priv fn ext_mark_end(mut lex: ExtLexer) {
+    lex.tok_end = lex.pos
+    lex.tok_end_row = lex.row
+    lex.tok_end_ls = lex.line_start
+    lex.has_mark_end = true
+}

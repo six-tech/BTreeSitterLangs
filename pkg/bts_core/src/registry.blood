@@ -1,0 +1,583 @@
+/// Unified 56+2 language registry, lazy `LanguageBundle` registration, and `pkg/syntax` fallback (`caps: []`).
+namespace bts_core
+
+/// Metadata for a known language in `LanguageRegistry`.
+pub struct LanguageInfo {
+    /// Canonical lowercase identifier (e.g. `"rust"`, `"typescript"`, `"tsx"`, `"wgsl"`, `"blood"`, `"c_sharp"`, `"bash"`, `"plain_text"`).
+    pub id: str
+    /// Human-readable display name (e.g. `"Rust"`, `"TypeScript"`, `"C#"`, `"Plain Text"`).
+    pub name: str
+    /// Short lowercase syntax hint passed to `syntax.start` fallback (empty for Plain Text).
+    pub syntax_hint: str
+    /// Optional fallback Tree-sitter bundle ID (e.g. `"jsx"` -> `"tsx"`).
+    pub bundle_fallback_id: str
+    /// Whether the language conventionally uses hard tabs (Go, Makefile).
+    pub hard_tabs: bool
+    /// Default indentation width in spaces.
+    pub tab_size: u32
+}
+
+/// Static grammar assets passed to `LanguageBundle.new` / `LanguageBundle.scanner_free`.
+pub struct LanguageAssets {
+    /// Canonical lowercase language ID matching `LanguageInfo.id` (or `"markdown_inline"`).
+    pub id: str
+    /// Escape-free printable-ASCII Standard Base64 + Zstd `.bstb` v2 table string (`TABLE_ZSTD_B64`).
+    pub table_zstd_b64: str
+    /// Bundled `highlights.scm` query source (default `""`).
+    pub highlights_scm: str = ""
+    /// Bundled `folds.scm` query source (default `""`).
+    pub folds_scm: str = ""
+}
+
+/// Lazy Tree-sitter language bundle registered into `LanguageRegistry` by a `pkg/bts_lang_*` package.
+/// Holds the compressed Base64+Zstd `.bstb` v2 table string and `.scm` query sources without
+/// decompressing or compiling until the language is instantiated.
+pub struct LanguageBundle {
+    /// Canonical lowercase language ID matching `LanguageInfo.id` (or `"markdown_inline"`).
+    pub id: str
+    /// Escape-free printable-ASCII Standard Base64 + Zstd `.bstb` v2 table string (`TABLE_ZSTD_B64`).
+    pub table_zstd_b64: str
+    /// Bundled `highlights.scm` query source (may be `""`).
+    pub highlights_scm: str
+    /// Bundled `folds.scm` query source (may be `""`).
+    pub folds_scm: str
+    /// Stateless fresh-parse entry point monomorphizing the language's `ExternalScanner`.
+    pub parse_fresh_fn: fn(mut bts_runtime.Parser, mut bts_runtime.Tree, bts_runtime.Language, [u8])
+    /// Stateless incremental-parse entry point updating `tree.root` in place.
+    pub parse_incremental_fn: fn(mut bts_runtime.Parser, mut bts_runtime.Tree, bts_runtime.Language, [u8], u32, u64)
+    /// Stateless persistent incremental-parse entry point returning the new root ID.
+    pub parse_incremental_from_fn: fn(mut bts_runtime.Parser, mut bts_runtime.Tree, bts_runtime.Language, [u8], u32) -> u32
+}
+
+/// Construct a `LanguageBundle` with custom scanner parse entry points.
+pub fn LanguageBundle.new(
+    assets: LanguageAssets,
+    parse_fresh_fn: fn(mut bts_runtime.Parser, mut bts_runtime.Tree, bts_runtime.Language, [u8]),
+    parse_incremental_fn: fn(mut bts_runtime.Parser, mut bts_runtime.Tree, bts_runtime.Language, [u8], u32, u64),
+    parse_incremental_from_fn: fn(mut bts_runtime.Parser, mut bts_runtime.Tree, bts_runtime.Language, [u8], u32) -> u32,
+) -> LanguageBundle {
+    LanguageBundle {
+        id: assets.id.clone(),
+        table_zstd_b64: assets.table_zstd_b64.clone(),
+        highlights_scm: assets.highlights_scm.clone(),
+        folds_scm: assets.folds_scm.clone(),
+        parse_fresh_fn: parse_fresh_fn,
+        parse_incremental_fn: parse_incremental_fn,
+        parse_incremental_from_fn: parse_incremental_from_fn,
+    }
+}
+
+/// Construct a `LanguageBundle` for a scanner-free grammar (`NoScanner`).
+pub fn LanguageBundle.scanner_free(assets: LanguageAssets) -> LanguageBundle {
+    LanguageBundle {
+        id: assets.id.clone(),
+        table_zstd_b64: assets.table_zstd_b64.clone(),
+        highlights_scm: assets.highlights_scm.clone(),
+        folds_scm: assets.folds_scm.clone(),
+        parse_fresh_fn: bts_runtime.parse_fresh_into_no_scanner,
+        parse_incremental_fn: bts_runtime.parse_incremental_no_scanner,
+        parse_incremental_from_fn: bts_runtime.parse_incremental_from_no_scanner,
+    }
+}
+
+/// Lazily decompress and validate the bundle's `.bstb` v2 table into a `bts_runtime.Language`.
+pub fn LanguageBundle.load_language(bundle: LanguageBundle) -> bts_runtime.Language fails { bts_runtime.BadTable } {
+    bts_runtime.load_language_bstb(bundle.table_zstd_b64)?
+}
+
+/// Run a fresh parse of `src` using the bundle's monomorphized scanner entry point.
+pub fn LanguageBundle.parse_fresh(
+    bundle: LanguageBundle,
+    mut parser: bts_runtime.Parser,
+    lang: bts_runtime.Language,
+    src: [u8],
+) -> bts_runtime.Tree {
+    let tree = bts_runtime.tree_new_for_lang(lang, src.len())
+    let f = bundle.parse_fresh_fn
+    f(mut parser, mut tree, lang, src)
+    tree
+}
+
+/// Run an in-place incremental parse of `src` updating `tree.root`.
+pub fn LanguageBundle.parse_incremental(
+    bundle: LanguageBundle,
+    mut parser: bts_runtime.Parser,
+    mut tree: bts_runtime.Tree,
+    lang: bts_runtime.Language,
+    src: [u8],
+    edited_root: u32,
+    live_hint: u64,
+) {
+    let f = bundle.parse_incremental_fn
+    f(mut parser, mut tree, lang, src, edited_root, live_hint)
+}
+
+/// Run a persistent incremental parse of `src` returning the new root node ID.
+pub fn LanguageBundle.parse_incremental_from(
+    bundle: LanguageBundle,
+    mut parser: bts_runtime.Parser,
+    mut tree: bts_runtime.Tree,
+    lang: bts_runtime.Language,
+    src: [u8],
+    edited_root: u32,
+) -> u32 {
+    let f = bundle.parse_incremental_from_fn
+    f(mut parser, mut tree, lang, src, edited_root)
+}
+
+/// Map a `pkg/syntax` `Tone` into `Option<HighlightToken>` for zero-cost fallback highlighting.
+pub fn syntax_tone_to_token(tone: syntax.Tone) -> Option<HighlightToken> {
+    match tone {
+        .Comment => .Some(.Comment),
+        .Keyword | .Info => .Some(.Keyword),
+        .StringLit | .Addition => .Some(.String),
+        .Number | .Constant => .Some(.Number),
+        .Function => .Some(.Title),
+        .Property | .Parameter => .Some(.Attr),
+        .Type => .Some(.Built),
+        .Deletion => .Some(.Deletion),
+        .Plain | .Space | .Variable | .Operator | .Punctuation => .None,
+    }
+}
+
+priv struct LangEntry {
+    priv info: LanguageInfo
+    priv aliases: Vec<str>
+    priv extensions: Vec<str>
+    priv file_names: Vec<str>
+}
+
+/// Unified language registry covering all 56 legacy languages + `wgsl` + `blood` (58 total)
+/// with lazy `LanguageBundle` registration and zero-cost `pkg/syntax` fallback.
+pub struct LanguageRegistry {
+    priv entries: Vec<LangEntry>
+    priv bundles: std.SecureMap<str, LanguageBundle>
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+priv fn ascii_eq_ci(a: str, b: str) -> bool {
+    let n = a.len()
+    if n != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < n {
+        if ascii_lower_byte(a.byte(i)) != ascii_lower_byte(b.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn ascii_to_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        out.push_byte(ascii_lower_byte(s.byte(i)))
+        i += 1
+    }
+    let .Ok(res) = try out.to_str() else {
+        return s.clone()
+    }
+    res
+}
+
+priv fn list_contains_ci(items: Vec<str>, needle: str) -> bool {
+    for item in items {
+        if ascii_eq_ci(item, needle) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn reg_entry(
+    move info: LanguageInfo,
+    move aliases: Vec<str>,
+    move extensions: Vec<str>,
+    move file_names: Vec<str>,
+) -> LangEntry {
+    LangEntry {
+        info: move info,
+        aliases: move aliases,
+        extensions: move extensions,
+        file_names: move file_names,
+    }
+}
+
+priv fn build_builtin_languages() -> Vec<LangEntry> {
+    let v = Vec.with_capacity<LangEntry>(60)
+    // 1. Plain Text
+    v.push(reg_entry(LanguageInfo { id: "plain_text", name: "Plain Text", syntax_hint: "", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["text", "plaintext", "plain"], ["txt"], []))
+    // 2. Rust
+    v.push(reg_entry(LanguageInfo { id: "rust", name: "Rust", syntax_hint: "rs", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["rs"], ["rs"], []))
+    // 3. JavaScript
+    v.push(reg_entry(LanguageInfo { id: "javascript", name: "JavaScript", syntax_hint: "js", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, ["js", "node"], ["js", "mjs", "cjs"], []))
+    // 4. JSX
+    v.push(reg_entry(LanguageInfo { id: "jsx", name: "JSX", syntax_hint: "tsx", bundle_fallback_id: "tsx", hard_tabs: false, tab_size: 2 }, ["javascriptreact"], ["jsx"], []))
+    // 5. TypeScript
+    v.push(reg_entry(LanguageInfo { id: "typescript", name: "TypeScript", syntax_hint: "ts", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, ["ts"], ["d.ts", "ts", "mts", "cts"], []))
+    // 6. TSX
+    v.push(reg_entry(LanguageInfo { id: "tsx", name: "TSX", syntax_hint: "tsx", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, ["typescriptreact"], ["meta.tsx", "tsx"], []))
+    // 7. JSON
+    v.push(reg_entry(
+        LanguageInfo { id: "json", name: "JSON", syntax_hint: "json", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 },
+        ["jsonc", "json5"],
+        ["json", "jsonc", "json5", "jsonl", "geojson", "webmanifest"],
+        [".babelrc", ".eslintrc", ".prettierrc", "composer.lock", "Pipfile.lock"],
+    ))
+    // 8. Python
+    v.push(reg_entry(LanguageInfo { id: "python", name: "Python", syntax_hint: "py", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["py", "python3", "ipython"], ["py", "pyw", "pyi", "py3"], []))
+    // 9. Go
+    v.push(reg_entry(LanguageInfo { id: "go", name: "Go", syntax_hint: "go", bundle_fallback_id: "", hard_tabs: true, tab_size: 4 }, ["golang"], ["go"], []))
+    // 10. C
+    v.push(reg_entry(LanguageInfo { id: "c", name: "C", syntax_hint: "c", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, [], ["c", "h"], []))
+    // 11. C++
+    v.push(reg_entry(
+        LanguageInfo { id: "cpp", name: "C++", syntax_hint: "cpp", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 },
+        ["cpp", "c++", "cxx"],
+        ["cpp", "cc", "cxx", "c++", "hpp", "hh", "hxx", "h++", "ipp", "inl"],
+        [],
+    ))
+    // 12. C#
+    v.push(reg_entry(LanguageInfo { id: "c_sharp", name: "C#", syntax_hint: "cs", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["c#", "csharp", "cs"], ["cs", "csx"], []))
+    // 13. Java
+    v.push(reg_entry(LanguageInfo { id: "java", name: "Java", syntax_hint: "java", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, [], ["java"], []))
+    // 14. Kotlin
+    v.push(reg_entry(LanguageInfo { id: "kotlin", name: "Kotlin", syntax_hint: "kt", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["kt"], ["kt", "kts"], []))
+    // 15. Swift
+    v.push(reg_entry(LanguageInfo { id: "swift", name: "Swift", syntax_hint: "swift", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, [], ["swift"], []))
+    // 16. Objective-C
+    v.push(reg_entry(LanguageInfo { id: "objective_c", name: "Objective-C", syntax_hint: "m", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["objc", "objective-c", "obj-c", "objectivec"], ["m"], []))
+    // 17. Objective-C++
+    v.push(reg_entry(LanguageInfo { id: "objective_cpp", name: "Objective-C++", syntax_hint: "mm", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["objcpp", "objective-cpp", "objc++", "obj-c++"], ["mm"], []))
+    // 18. Ruby
+    v.push(reg_entry(
+        LanguageInfo { id: "ruby", name: "Ruby", syntax_hint: "rb", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 },
+        ["rb"],
+        ["rb", "rake", "gemspec", "ru", "erb"],
+        ["Gemfile", "Rakefile", "Podfile", "Fastfile", "Vagrantfile", "Brewfile"],
+    ))
+    // 19. PHP
+    v.push(reg_entry(LanguageInfo { id: "php", name: "PHP", syntax_hint: "php", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["php-template"], ["php", "phtml", "php3", "php4", "php5", "phps"], []))
+    // 20. Lua
+    v.push(reg_entry(LanguageInfo { id: "lua", name: "Lua", syntax_hint: "lua", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, [], ["lua"], []))
+    // 21. Shell / Bash
+    v.push(reg_entry(
+        LanguageInfo { id: "bash", name: "Shell", syntax_hint: "sh", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 },
+        ["shell", "sh", "bash", "zsh", "shellscript", "shell-script", "console", "shellsession"],
+        ["sh", "bash", "zsh", "ksh", "ash"],
+        [".bashrc", ".bash_profile", ".bash_aliases", ".bash_logout", ".profile", ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".envrc", "PKGBUILD"],
+    ))
+    // 22. PowerShell
+    v.push(reg_entry(LanguageInfo { id: "powershell", name: "PowerShell", syntax_hint: "ps1", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["pwsh", "ps", "ps1"], ["ps1", "psm1", "psd1"], []))
+    // 23. SQL
+    v.push(reg_entry(LanguageInfo { id: "sql", name: "SQL", syntax_hint: "sql", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["mysql", "postgres", "postgresql", "sqlite", "sqlite3", "plsql", "tsql"], ["sql", "ddl", "dml"], []))
+    // 24. HTML
+    v.push(reg_entry(LanguageInfo { id: "html", name: "HTML", syntax_hint: "html", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, ["xhtml"], ["html", "htm", "xhtml", "shtml"], []))
+    // 25. XML
+    v.push(reg_entry(
+        LanguageInfo { id: "xml", name: "XML", syntax_hint: "xml", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 },
+        ["svg", "plist", "xsl", "atom", "xjb", "wsf"],
+        ["xml", "xsd", "xsl", "xslt", "svg", "plist", "xaml", "csproj", "fsproj", "vbproj", "props", "targets", "resx", "storyboard", "xib", "rss", "atom", "xliff", "xlf"],
+        [],
+    ))
+    // 26. Vue
+    v.push(reg_entry(LanguageInfo { id: "vue", name: "Vue", syntax_hint: "vue", bundle_fallback_id: "html", hard_tabs: false, tab_size: 2 }, [], ["vue"], []))
+    // 27. Svelte
+    v.push(reg_entry(LanguageInfo { id: "svelte", name: "Svelte", syntax_hint: "svelte", bundle_fallback_id: "html", hard_tabs: false, tab_size: 2 }, [], ["svelte"], []))
+    // 28. CSS
+    v.push(reg_entry(LanguageInfo { id: "css", name: "CSS", syntax_hint: "css", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, [], ["css"], []))
+    // 29. SCSS
+    v.push(reg_entry(LanguageInfo { id: "scss", name: "SCSS", syntax_hint: "scss", bundle_fallback_id: "css", hard_tabs: false, tab_size: 2 }, [], ["scss"], []))
+    // 30. Sass
+    v.push(reg_entry(LanguageInfo { id: "sass", name: "Sass", syntax_hint: "sass", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, [], ["sass"], []))
+    // 31. Less
+    v.push(reg_entry(LanguageInfo { id: "less", name: "Less", syntax_hint: "less", bundle_fallback_id: "css", hard_tabs: false, tab_size: 2 }, [], ["less"], []))
+    // 32. Markdown
+    v.push(reg_entry(LanguageInfo { id: "markdown", name: "Markdown", syntax_hint: "md", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, ["md", "gfm", "mkd", "mkdown"], ["md", "markdown", "mdown", "mkd", "mkdn", "mdx"], []))
+    // 33. YAML
+    v.push(reg_entry(LanguageInfo { id: "yaml", name: "YAML", syntax_hint: "yaml", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, ["yml"], ["yaml", "yml"], [".clang-format", ".clangd"]))
+    // 34. TOML
+    v.push(reg_entry(LanguageInfo { id: "toml", name: "TOML", syntax_hint: "toml", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, [], ["toml"], ["Cargo.lock", "Pipfile", "poetry.lock", "uv.lock"]))
+    // 35. Dockerfile
+    v.push(reg_entry(LanguageInfo { id: "dockerfile", name: "Dockerfile", syntax_hint: "dockerfile", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["docker", "containerfile"], ["dockerfile", "containerfile"], ["Dockerfile", "Containerfile"]))
+    // 36. Makefile
+    v.push(reg_entry(LanguageInfo { id: "makefile", name: "Makefile", syntax_hint: "make", bundle_fallback_id: "", hard_tabs: true, tab_size: 4 }, ["make", "makefile"], ["mk", "mak", "make"], ["Makefile", "makefile", "GNUmakefile", "Makefile.am", "Makefile.in"]))
+    // 37. Dart
+    v.push(reg_entry(LanguageInfo { id: "dart", name: "Dart", syntax_hint: "dart", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, [], ["dart"], []))
+    // 38. Scala
+    v.push(reg_entry(LanguageInfo { id: "scala", name: "Scala", syntax_hint: "scala", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, [], ["scala", "sc", "sbt"], []))
+    // 39. Elixir
+    v.push(reg_entry(LanguageInfo { id: "elixir", name: "Elixir", syntax_hint: "ex", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, ["ex", "exs"], ["ex", "exs"], ["mix.lock"]))
+    // 40. Haskell
+    v.push(reg_entry(LanguageInfo { id: "haskell", name: "Haskell", syntax_hint: "hs", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, ["hs"], ["hs", "hs-boot", "hsig"], []))
+    // 41. Zig
+    v.push(reg_entry(LanguageInfo { id: "zig", name: "Zig", syntax_hint: "zig", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, [], ["zig", "zon"], []))
+    // 42. GraphQL
+    v.push(reg_entry(LanguageInfo { id: "graphql", name: "GraphQL", syntax_hint: "graphql", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, ["gql"], ["graphql", "graphqls", "gql"], []))
+    // 43. Diff
+    v.push(reg_entry(LanguageInfo { id: "diff", name: "Diff", syntax_hint: "diff", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["patch", "udiff"], ["diff", "patch", "rej"], []))
+    // 44. Perl
+    v.push(reg_entry(LanguageInfo { id: "perl", name: "Perl", syntax_hint: "pl", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, [], ["pl", "pm", "t", "pod"], []))
+    // 45. R
+    v.push(reg_entry(LanguageInfo { id: "r", name: "R", syntax_hint: "r", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, [], ["r", "rprofile"], [".Rprofile"]))
+    // 46. Julia
+    v.push(reg_entry(LanguageInfo { id: "julia", name: "Julia", syntax_hint: "jl", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["jl"], ["jl"], []))
+    // 47. Erlang
+    v.push(reg_entry(LanguageInfo { id: "erlang", name: "Erlang", syntax_hint: "erl", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["erl"], ["erl", "hrl"], []))
+    // 48. Clojure
+    v.push(reg_entry(LanguageInfo { id: "clojure", name: "Clojure", syntax_hint: "clj", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, ["clj"], ["clj", "cljs", "cljc", "edn"], []))
+    // 49. OCaml
+    v.push(reg_entry(LanguageInfo { id: "ocaml", name: "OCaml", syntax_hint: "ml", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, [], ["ml", "mli"], []))
+    // 50. F#
+    v.push(reg_entry(LanguageInfo { id: "fsharp", name: "F#", syntax_hint: "fs", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, ["f#", "fsharp"], ["fs", "fsi", "fsx"], []))
+    // 51. Nix
+    v.push(reg_entry(LanguageInfo { id: "nix", name: "Nix", syntax_hint: "nix", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, [], ["nix"], []))
+    // 52. Fish
+    v.push(reg_entry(LanguageInfo { id: "fish", name: "Fish", syntax_hint: "fish", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, [], ["fish"], []))
+    // 53. Protocol Buffers
+    v.push(reg_entry(LanguageInfo { id: "protobuf", name: "Protocol Buffers", syntax_hint: "proto", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, ["proto", "protobuf"], ["proto"], []))
+    // 54. Terraform
+    v.push(reg_entry(LanguageInfo { id: "terraform", name: "Terraform", syntax_hint: "tf", bundle_fallback_id: "", hard_tabs: false, tab_size: 2 }, ["hcl", "tf"], ["tf", "tfvars", "hcl"], []))
+    // 55. INI
+    v.push(reg_entry(LanguageInfo { id: "ini", name: "INI", syntax_hint: "ini", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["properties", "dosini"], ["ini", "cfg", "conf", "properties", "inf"], [".editorconfig", ".gitconfig", ".npmrc"]))
+    // 56. CMake
+    v.push(reg_entry(LanguageInfo { id: "cmake", name: "CMake", syntax_hint: "cmake", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, [], ["cmake"], ["CMakeLists.txt"]))
+    // 57. WGSL
+    v.push(reg_entry(LanguageInfo { id: "wgsl", name: "WGSL", syntax_hint: "wgsl", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, ["webgpu"], ["wgsl"], []))
+    // 58. Blood
+    v.push(reg_entry(LanguageInfo { id: "blood", name: "Blood", syntax_hint: "blood", bundle_fallback_id: "", hard_tabs: false, tab_size: 4 }, [], ["blood"], ["package.blood", "workspace.blood"]))
+    v
+}
+
+/// Create a `LanguageRegistry` pre-populated with all 56 legacy + `wgsl` + `blood` languages
+/// and zero Tree-sitter bundles loaded yet.
+pub fn LanguageRegistry.new() -> LanguageRegistry {
+    LanguageRegistry {
+        entries: build_builtin_languages(),
+        bundles: std.SecureMap.with_key<str, LanguageBundle>(bts_runtime.default_query_key()),
+    }
+}
+
+/// Number of built-in language metadata entries (`58`: 56 legacy + `wgsl` + `blood`).
+pub fn LanguageRegistry.language_count(reg: LanguageRegistry) -> u64 {
+    reg.entries.len()
+}
+
+/// Lazily register a `LanguageBundle` by its canonical `bundle.id` without decompressing `.bstb`.
+pub fn LanguageRegistry.register(mut reg: LanguageRegistry, move bundle: LanguageBundle) {
+    let key = ascii_to_lower(bundle.id)
+    reg.bundles.insert(move key, move bundle)
+}
+
+/// Return whether a `LanguageBundle` is registered for canonical ID `id`.
+pub fn LanguageRegistry.has_bundle(reg: LanguageRegistry, id: str) -> bool {
+    let key = ascii_to_lower(id)
+    reg.bundles.contains_str(key)
+}
+
+/// Number of registered Tree-sitter `LanguageBundle`s.
+pub fn LanguageRegistry.bundle_count(reg: LanguageRegistry) -> u64 {
+    reg.bundles.len()
+}
+
+priv fn plain_text_info(reg: LanguageRegistry) -> LanguageInfo {
+    reg.entries[0u64].info.clone()
+}
+
+priv fn find_direct(reg: LanguageRegistry, token: str) -> Option<LanguageInfo> {
+    for entry in reg.entries {
+        if ascii_eq_ci(entry.info.id, token)
+            || ascii_eq_ci(entry.info.name, token)
+            || list_contains_ci(entry.aliases, token)
+            || list_contains_ci(entry.extensions, token)
+        {
+            return .Some(entry.info.clone())
+        }
+    }
+    .None
+}
+
+priv fn find_by_file_name(reg: LanguageRegistry, base: str) -> Option<LanguageInfo> {
+    for entry in reg.entries {
+        if list_contains_ci(entry.file_names, base) {
+            return .Some(entry.info.clone())
+        }
+    }
+    .None
+}
+
+priv fn find_by_extension(reg: LanguageRegistry, ext: str) -> Option<LanguageInfo> {
+    for entry in reg.entries {
+        if list_contains_ci(entry.extensions, ext) {
+            return .Some(entry.info.clone())
+        }
+    }
+    .None
+}
+
+priv fn find_by_id(reg: LanguageRegistry, id: str) -> Option<LanguageInfo> {
+    for entry in reg.entries {
+        if ascii_eq_ci(entry.info.id, id) {
+            return .Some(entry.info.clone())
+        }
+    }
+    .None
+}
+
+priv fn extract_basename(path: str) -> str {
+    let last_sep: u64 = 0
+    let found = false
+    let i: u64 = 0
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == '/' || b == '\\' {
+            last_sep = i
+            found = true
+        }
+        i += 1
+    }
+    if !found {
+        return path.clone()
+    }
+    let start = last_sep + 1
+    if start >= path.len() {
+        return ""
+    }
+    let seg: view str = path[start..path.len()]
+    seg.to_owned()
+}
+
+priv fn extract_stem(base: str) -> str {
+    let i: u64 = 0
+    while i < base.len() {
+        if base.byte(i) == '.' {
+            let seg: view str = base[0u64..i]
+            return seg.to_owned()
+        }
+        i += 1
+    }
+    base.clone()
+}
+
+priv fn extract_fence_first_token(info_str: str) -> str {
+    let i: u64 = 0
+    while i < info_str.len() {
+        let b = info_str.byte(i)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == ',' {
+            let seg: view str = info_str[0u64..i]
+            return seg.to_owned()
+        }
+        i += 1
+    }
+    info_str.clone()
+}
+
+priv fn lookup_single_token(reg: LanguageRegistry, query: str) -> Option<LanguageInfo> {
+    if query.is_empty() {
+        return .None
+    }
+    if find_direct(reg, query) is .Some(info) {
+        return .Some(info)
+    }
+    let base = extract_basename(query)
+    if base.is_empty() {
+        return .None
+    }
+    if find_by_file_name(reg, base) is .Some(info) {
+        return .Some(info)
+    }
+    // Longest dot-suffix extension scan (e.g. "index.d.ts" -> "d.ts" then "ts", "Card.meta.tsx" -> "meta.tsx" then "tsx").
+    let i: u64 = 0
+    while i < base.len() {
+        if base.byte(i) == '.' && i + 1 < base.len() {
+            let ext_view: view str = base[i + 1..base.len()]
+            let ext = ext_view.to_owned()
+            if find_by_extension(reg, ext) is .Some(info) {
+                return .Some(info)
+            }
+        }
+        i += 1
+    }
+    // Variants named after the file stem: "Dockerfile.dev", "Containerfile.prod", "Makefile.local".
+    let stem = extract_stem(base)
+    if ascii_eq_ci(stem, "dockerfile") || ascii_eq_ci(stem, "containerfile") {
+        return find_by_id(reg, "dockerfile")
+    }
+    if ascii_eq_ci(stem, "makefile") {
+        return find_by_id(reg, "makefile")
+    }
+    .None
+}
+
+/// Resolve a language by canonical ID, display name, alias, file path (exact filename,
+/// longest dot-suffix extension, filename stem), or Markdown code-fence info-string.
+/// Returns `Plain Text` (`id: "plain_text"`) for empty or unrecognized queries.
+pub fn LanguageRegistry.lookup(reg: LanguageRegistry, query: str) -> LanguageInfo {
+    let trimmed = query.trim()
+    if trimmed.is_empty() {
+        return plain_text_info(reg)
+    }
+    if lookup_single_token(reg, trimmed) is .Some(info) {
+        return info
+    }
+    // CommonMark / highlight.js code-fence info-string: take first word before whitespace or ','.
+    let first = extract_fence_first_token(trimmed)
+    if first.len() < trimmed.len() && !first.is_empty() {
+        if lookup_single_token(reg, first) is .Some(info) {
+            return info
+        }
+    }
+    plain_text_info(reg)
+}
+
+/// Resolve a Markdown code-fence info-string (e.g. `"rust,ignore"`, `"ts title=\"a.ts\""`).
+pub fn LanguageRegistry.lookup_fence(reg: LanguageRegistry, info_string: str) -> LanguageInfo {
+    reg.lookup(info_string)
+}
+
+/// Resolve a file path (e.g. `"src/Card.meta.tsx"`, `"shader.wgsl"`, `"Dockerfile.dev"`).
+pub fn LanguageRegistry.lookup_path(reg: LanguageRegistry, path: str) -> LanguageInfo {
+    reg.lookup(path)
+}
+
+/// Look up a registered `LanguageBundle` for `query` (resolving aliases, paths, fences,
+/// direct injection IDs like `"markdown_inline"`, and `bundle_fallback_id` like `"jsx"` -> `"tsx"`).
+pub fn LanguageRegistry.bundle_for(reg: LanguageRegistry, query: str) -> Option<LanguageBundle> {
+    let trimmed = query.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let direct_key = ascii_to_lower(trimmed)
+    if reg.bundles.get_cloned_str(direct_key) is .Some(b) {
+        return .Some(b)
+    }
+    let info = reg.lookup(trimmed)
+    if reg.bundles.get_cloned_str(info.id) is .Some(b) {
+        return .Some(b)
+    }
+    if !info.bundle_fallback_id.is_empty() {
+        if reg.bundles.get_cloned_str(info.bundle_fallback_id) is .Some(b) {
+            return .Some(b)
+        }
+    }
+    .None
+}
+
+/// Create a `Highlighter` for `query`: uses the registered Tree-sitter `LanguageBundle` when
+/// available, or falls back to Blood's zero-cost built-in `pkg/syntax` line lexer otherwise.
+pub fn LanguageRegistry.highlighter_for(
+    reg: LanguageRegistry,
+    query: str,
+) -> Highlighter fails { bts_runtime.BadTable, bts_runtime.BadQuery } {
+    if reg.bundle_for(query) is .Some(bundle) {
+        return Highlighter.from_bundle(bundle)?
+    }
+    let info = reg.lookup(query)
+    Highlighter.from_syntax(info.syntax_hint)
+}

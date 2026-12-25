@@ -1,0 +1,1213 @@
+/// Semantic scope mapping (`from_scope`), zero-dep `.scm` regex predicate matcher, and
+/// incremental `Highlighter` supporting both Tree-sitter bundles and `pkg/syntax` fallback (`caps: []`).
+namespace bts_core
+
+/// Highlighted spans for a single 0-indexed line: sorted by `start_byte`, strictly
+/// non-overlapping, adjacent same-token spans merged, and excluding `\n`.
+pub struct LineHighlights {
+    pub line: u32
+    pub spans: Vec<HighlightSpan>
+}
+
+priv fn is_scope_prefix(scope: str, prefix: str) -> bool {
+    if !scope.starts_with(prefix) {
+        return false
+    }
+    scope.len() == prefix.len() || scope.byte(prefix.len()) == '.'
+}
+
+priv fn strip_leading_at(scope: str) -> view str from { scope } {
+    let i: u64 = 0
+    while i < scope.len() && scope.byte(i) == '@' {
+        i += 1
+    }
+    scope[i..scope.len()]
+}
+
+/// Map a Tree-sitter highlight capture (`@keyword.control`, `function.builtin`, `type`, ...) or
+/// TextMate scope (`keyword.control.rust`, `entity.name.function`, `string.quoted.double`) to
+/// one of the 8 `HighlightToken` variants, matching legacy `EditorToken::from_scope` exactly.
+/// Strips any leading `@` characters. Returns `.None` for uncolored scopes (plain variables,
+/// punctuation, operators).
+pub fn from_scope(raw_scope: str) -> Option<HighlightToken> {
+    let trimmed: view str = strip_leading_at(raw_scope)
+    let scope = trimmed.to_owned()
+    if scope.is_empty() {
+        return .None
+    }
+    if is_scope_prefix(scope, "comment") {
+        return .Some(.Comment)
+    }
+    if is_scope_prefix(scope, "string")
+        || is_scope_prefix(scope, "character")
+        || is_scope_prefix(scope, "escape")
+        || is_scope_prefix(scope, "regexp")
+        || is_scope_prefix(scope, "constant.character.escape")
+        || is_scope_prefix(scope, "markup.inserted")
+        || is_scope_prefix(scope, "diff.plus")
+    {
+        return .Some(.String)
+    }
+    if is_scope_prefix(scope, "markup.deleted") || is_scope_prefix(scope, "diff.minus") {
+        return .Some(.Deletion)
+    }
+    if is_scope_prefix(scope, "variable.builtin")
+        || is_scope_prefix(scope, "variable.parameter")
+        || is_scope_prefix(scope, "variable.member")
+        || is_scope_prefix(scope, "variable.other.member")
+        || is_scope_prefix(scope, "variable.other.property")
+        || is_scope_prefix(scope, "variable.language")
+        || is_scope_prefix(scope, "parameter")
+        || is_scope_prefix(scope, "property")
+        || is_scope_prefix(scope, "field")
+        || is_scope_prefix(scope, "attribute")
+        || is_scope_prefix(scope, "label")
+        || is_scope_prefix(scope, "key")
+        || is_scope_prefix(scope, "entity.other.attribute-name")
+        || is_scope_prefix(scope, "support.type.property-name")
+        || is_scope_prefix(scope, "tag.attribute")
+    {
+        return .Some(.Attr)
+    }
+    if is_scope_prefix(scope, "number")
+        || is_scope_prefix(scope, "float")
+        || is_scope_prefix(scope, "boolean")
+        || is_scope_prefix(scope, "constant")
+    {
+        return .Some(.Number)
+    }
+    if is_scope_prefix(scope, "function.builtin")
+        || is_scope_prefix(scope, "function.macro")
+        || is_scope_prefix(scope, "type")
+        || is_scope_prefix(scope, "tag")
+        || is_scope_prefix(scope, "support.function.builtin")
+        || is_scope_prefix(scope, "support.macro")
+        || is_scope_prefix(scope, "support.type")
+        || is_scope_prefix(scope, "entity.name.tag")
+    {
+        return .Some(.Built)
+    }
+    if is_scope_prefix(scope, "function")
+        || is_scope_prefix(scope, "method")
+        || is_scope_prefix(scope, "constructor")
+        || is_scope_prefix(scope, "module")
+        || is_scope_prefix(scope, "namespace")
+        || is_scope_prefix(scope, "title")
+        || is_scope_prefix(scope, "support.function")
+        || is_scope_prefix(scope, "support.class")
+        || is_scope_prefix(scope, "entity.name")
+        || is_scope_prefix(scope, "entity.other.inherited-class")
+    {
+        return .Some(.Title)
+    }
+    if is_scope_prefix(scope, "keyword")
+        || is_scope_prefix(scope, "storage")
+        || is_scope_prefix(scope, "conditional")
+        || is_scope_prefix(scope, "repeat")
+        || is_scope_prefix(scope, "include")
+        || is_scope_prefix(scope, "exception")
+        || is_scope_prefix(scope, "markup.heading")
+    {
+        return .Some(.Keyword)
+    }
+    .None
+}
+
+// -----------------------------------------------------------------------------
+// Compact zero-dep Thompson NFA regex matcher for `.scm` `#match?` predicates
+// -----------------------------------------------------------------------------
+
+@derive(Copy, std.Eq)
+priv enum NfaOp {
+    Match
+    Split
+    AnchorStart
+    AnchorEnd
+    AnyByte
+    Literal
+    Class
+}
+
+@derive(Copy)
+priv struct NfaInst {
+    priv op: NfaOp
+    priv out1: u32
+    priv out2: u32
+    priv byte_val: u8
+    priv negate: bool
+    priv class_idx: u16
+}
+
+@derive(Copy)
+priv struct CharClass {
+    priv bits: [u64; 4]
+}
+
+priv fn cc_empty() -> CharClass {
+    CharClass { bits: [0u64, 0u64, 0u64, 0u64] }
+}
+
+priv fn cc_set(mut cc: CharClass, b: u8) {
+    let word = (b >> 6u8).to_u64()
+    let bit = (b & 63u8).to_u64()
+    cc.bits[word] = cc.bits[word] | (1u64 << bit)
+}
+
+priv fn cc_set_range(mut cc: CharClass, lo: u8, hi: u8) {
+    let b = lo.to_u64()
+    let end = hi.to_u64()
+    while b <= end {
+        cc_set(mut cc, b.to_u8())
+        b += 1
+    }
+}
+
+priv fn cc_set_digit(mut cc: CharClass) {
+    cc_set_range(mut cc, '0', '9')
+}
+
+priv fn cc_set_word(mut cc: CharClass) {
+    cc_set_range(mut cc, '0', '9')
+    cc_set_range(mut cc, 'A', 'Z')
+    cc_set_range(mut cc, 'a', 'z')
+    cc_set(mut cc, '_')
+}
+
+priv fn cc_set_space(mut cc: CharClass) {
+    cc_set(mut cc, ' ')
+    cc_set(mut cc, '\t')
+    cc_set(mut cc, '\n')
+    cc_set(mut cc, '\r')
+    cc_set(mut cc, 11u8)
+    cc_set(mut cc, 12u8)
+}
+
+priv fn cc_invert(mut cc: CharClass) {
+    let i: u64 = 0
+    while i < 4 {
+        cc.bits[i] = cc.bits[i] ^ 0xFFFF_FFFF_FFFF_FFFFu64
+        i += 1
+    }
+}
+
+priv fn cc_contains(cc: CharClass, b: u8) -> bool {
+    let word = (b >> 6u8).to_u64()
+    let bit = (b & 63u8).to_u64()
+    ((cc.bits[word] >> bit) & 1u64) != 0u64
+}
+
+priv struct CompiledRegex {
+    priv insts: Vec<NfaInst>
+    priv classes: Vec<CharClass>
+    priv start: u32
+    priv valid: bool
+}
+
+priv const NFA_NONE: u32 = std.u32.MAX
+priv const NFA_MAX_INSTS: u64 = 2048
+
+priv struct RegexBuilder {
+    priv pat: Vec<u8>
+    priv pos: u64
+    priv insts: Vec<NfaInst>
+    priv classes: Vec<CharClass>
+    priv failed: bool
+}
+
+priv fn rb_push(mut b: RegexBuilder, inst: NfaInst) -> u32 {
+    if b.insts.len() >= NFA_MAX_INSTS {
+        b.failed = true
+        return 0u32
+    }
+    let id = b.insts.len().to_u32()
+    b.insts.push(inst)
+    id
+}
+
+priv fn rb_patch(mut b: RegexBuilder, outs: Vec<u32>, target: u32) {
+    for raw in outs {
+        let is_out2 = (raw & 0x8000_0000u32) != 0u32
+        let idx = (raw & 0x7FFF_FFFFu32).to_u64()
+        if idx < b.insts.len() {
+            if is_out2 {
+                b.insts[idx].out2 = target
+            } else {
+                b.insts[idx].out1 = target
+            }
+        }
+    }
+}
+
+priv struct Frag {
+    priv start: u32
+    priv outs: Vec<u32>
+}
+
+priv fn rb_parse_class_escape(mut b: RegexBuilder, mut cc: CharClass) {
+    if b.pos >= b.pat.len() {
+        b.failed = true
+        return
+    }
+    let ch = b.pat[b.pos]
+    b.pos += 1
+    if ch == 'd' {
+        cc_set_digit(mut cc)
+    } else if ch == 'D' {
+        let tmp = cc_empty()
+        cc_set_digit(mut tmp)
+        cc_invert(mut tmp)
+        for i in 0u64..4u64 { cc.bits[i] = cc.bits[i] | tmp.bits[i] }
+    } else if ch == 'w' {
+        cc_set_word(mut cc)
+    } else if ch == 'W' {
+        let tmp = cc_empty()
+        cc_set_word(mut tmp)
+        cc_invert(mut tmp)
+        for i in 0u64..4u64 { cc.bits[i] = cc.bits[i] | tmp.bits[i] }
+    } else if ch == 's' {
+        cc_set_space(mut cc)
+    } else if ch == 'S' {
+        let tmp = cc_empty()
+        cc_set_space(mut tmp)
+        cc_invert(mut tmp)
+        for i in 0u64..4u64 { cc.bits[i] = cc.bits[i] | tmp.bits[i] }
+    } else if ch == 'n' {
+        cc_set(mut cc, '\n')
+    } else if ch == 'r' {
+        cc_set(mut cc, '\r')
+    } else if ch == 't' {
+        cc_set(mut cc, '\t')
+    } else {
+        cc_set(mut cc, ch)
+    }
+}
+
+priv fn rb_parse_char_class(mut b: RegexBuilder) -> Frag {
+    b.pos += 1 // skip '['
+    let negate = false
+    if b.pos < b.pat.len() && b.pat[b.pos] == '^' {
+        negate = true
+        b.pos += 1
+    }
+    let cc = cc_empty()
+    let first = true
+    while b.pos < b.pat.len() {
+        let c = b.pat[b.pos]
+        if c == ']' && !first {
+            b.pos += 1
+            let cid = b.classes.len().to_u16()
+            b.classes.push(move cc)
+            let id = rb_push(mut b, NfaInst { op: .Class, out1: NFA_NONE, out2: NFA_NONE, byte_val: 0u8, negate: negate, class_idx: cid })
+            return Frag { start: id, outs: [id] }
+        }
+        first = false
+        if c == '\\' {
+            b.pos += 1
+            rb_parse_class_escape(mut b, mut cc)
+            continue
+        }
+        b.pos += 1
+        if b.pos + 1 < b.pat.len() && b.pat[b.pos] == '-' && b.pat[b.pos + 1] != ']' {
+            b.pos += 1
+            let hi = b.pat[b.pos]
+            if hi == '\\' && b.pos + 1 < b.pat.len() {
+                b.pos += 1
+                hi = b.pat[b.pos]
+            }
+            b.pos += 1
+            if c <= hi {
+                cc_set_range(mut cc, c, hi)
+            } else {
+                cc_set(mut cc, c)
+                cc_set(mut cc, hi)
+            }
+        } else {
+            cc_set(mut cc, c)
+        }
+    }
+    b.failed = true
+    Frag { start: 0u32, outs: [] }
+}
+
+priv fn rb_clone_frag(mut b: RegexBuilder, src_start: u32, src_end: u64, src_outs: Vec<u32>) -> Frag {
+    let base = b.insts.len().to_u32()
+    let orig_len = src_end - src_start.to_u64()
+    if b.insts.len() + orig_len > NFA_MAX_INSTS {
+        b.failed = true
+        return Frag { start: 0u32, outs: [] }
+    }
+    let delta = base - src_start
+    let i = src_start.to_u64()
+    while i < src_end {
+        let inst = b.insts[i]
+        if inst.out1 != NFA_NONE && inst.out1 >= src_start && inst.out1.to_u64() < src_end {
+            inst.out1 += delta
+        }
+        if inst.out2 != NFA_NONE && inst.out2 >= src_start && inst.out2.to_u64() < src_end {
+            inst.out2 += delta
+        }
+        b.insts.push(inst)
+        i += 1
+    }
+    let new_outs = Vec.with_capacity<u32>(src_outs.len())
+    for raw in src_outs {
+        let hi_bit = raw & 0x8000_0000u32
+        let idx = raw & 0x7FFF_FFFFu32
+        new_outs.push(hi_bit | (idx + delta))
+    }
+    Frag { start: base, outs: move new_outs }
+}
+
+priv fn rb_parse_atom(mut b: RegexBuilder, depth: u32) -> Frag {
+    if b.failed || b.pos >= b.pat.len() || depth > 32u32 {
+        b.failed = true
+        return Frag { start: 0u32, outs: [] }
+    }
+    let c = b.pat[b.pos]
+    if c == '(' {
+        b.pos += 1
+        if b.pos + 1 < b.pat.len() && b.pat[b.pos] == '?' && b.pat[b.pos + 1] == ':' {
+            b.pos += 2
+        }
+        let inner = rb_parse_alt(mut b, depth + 1u32)
+        if b.pos < b.pat.len() && b.pat[b.pos] == ')' {
+            b.pos += 1
+        } else {
+            b.failed = true
+        }
+        return inner
+    }
+    if c == '[' {
+        return rb_parse_char_class(mut b)
+    }
+    if c == '^' {
+        b.pos += 1
+        let id = rb_push(mut b, NfaInst { op: .AnchorStart, out1: NFA_NONE, out2: NFA_NONE, byte_val: 0u8, negate: false, class_idx: 0u16 })
+        return Frag { start: id, outs: [id] }
+    }
+    if c == '$' {
+        b.pos += 1
+        let id = rb_push(mut b, NfaInst { op: .AnchorEnd, out1: NFA_NONE, out2: NFA_NONE, byte_val: 0u8, negate: false, class_idx: 0u16 })
+        return Frag { start: id, outs: [id] }
+    }
+    if c == '.' {
+        b.pos += 1
+        let id = rb_push(mut b, NfaInst { op: .AnyByte, out1: NFA_NONE, out2: NFA_NONE, byte_val: 0u8, negate: false, class_idx: 0u16 })
+        return Frag { start: id, outs: [id] }
+    }
+    if c == '\\' {
+        b.pos += 1
+        if b.pos >= b.pat.len() {
+            b.failed = true
+            return Frag { start: 0u32, outs: [] }
+        }
+        let esc = b.pat[b.pos]
+        if esc == 'd' || esc == 'D' || esc == 'w' || esc == 'W' || esc == 's' || esc == 'S' {
+            let cc = cc_empty()
+            rb_parse_class_escape(mut b, mut cc)
+            let cid = b.classes.len().to_u16()
+            b.classes.push(move cc)
+            let id = rb_push(mut b, NfaInst { op: .Class, out1: NFA_NONE, out2: NFA_NONE, byte_val: 0u8, negate: false, class_idx: cid })
+            return Frag { start: id, outs: [id] }
+        }
+        b.pos += 1
+        let lit: u8 = if esc == 'n' { '\n' } else if esc == 'r' { '\r' } else if esc == 't' { '\t' } else { esc }
+        let id = rb_push(mut b, NfaInst { op: .Literal, out1: NFA_NONE, out2: NFA_NONE, byte_val: lit, negate: false, class_idx: 0u16 })
+        return Frag { start: id, outs: [id] }
+    }
+    b.pos += 1
+    let id = rb_push(mut b, NfaInst { op: .Literal, out1: NFA_NONE, out2: NFA_NONE, byte_val: c, negate: false, class_idx: 0u16 })
+    Frag { start: id, outs: [id] }
+}
+
+priv fn rb_parse_repeat(mut b: RegexBuilder, depth: u32) -> Frag {
+    let frag_begin = b.insts.len().to_u32()
+    let f = rb_parse_atom(mut b, depth)
+    let frag_end = b.insts.len()
+    if b.failed || b.pos >= b.pat.len() {
+        return f
+    }
+    let q = b.pat[b.pos]
+    if q == '*' {
+        b.pos += 1
+        if b.pos < b.pat.len() && b.pat[b.pos] == '?' { b.pos += 1 }
+        let sp = rb_push(mut b, NfaInst { op: .Split, out1: f.start, out2: NFA_NONE, byte_val: 0u8, negate: false, class_idx: 0u16 })
+        rb_patch(mut b, f.outs, sp)
+        return Frag { start: sp, outs: [sp | 0x8000_0000u32] }
+    }
+    if q == '+' {
+        b.pos += 1
+        if b.pos < b.pat.len() && b.pat[b.pos] == '?' { b.pos += 1 }
+        let sp = rb_push(mut b, NfaInst { op: .Split, out1: f.start, out2: NFA_NONE, byte_val: 0u8, negate: false, class_idx: 0u16 })
+        rb_patch(mut b, f.outs, sp)
+        return Frag { start: f.start, outs: [sp | 0x8000_0000u32] }
+    }
+    if q == '?' {
+        b.pos += 1
+        if b.pos < b.pat.len() && b.pat[b.pos] == '?' { b.pos += 1 }
+        let sp = rb_push(mut b, NfaInst { op: .Split, out1: f.start, out2: NFA_NONE, byte_val: 0u8, negate: false, class_idx: 0u16 })
+        let outs = f.outs
+        outs.push(sp | 0x8000_0000u32)
+        return Frag { start: sp, outs: move outs }
+    }
+    if q == '{' {
+        let save_pos = b.pos
+        b.pos += 1
+        let min_n: u32 = 0
+        let has_min = false
+        while b.pos < b.pat.len() && b.pat[b.pos] >= '0' && b.pat[b.pos] <= '9' {
+            has_min = true
+            min_n = min_n * 10 + (b.pat[b.pos] - '0').to_u32()
+            b.pos += 1
+        }
+        let max_n: u32 = min_n
+        let unbounded = false
+        if b.pos < b.pat.len() && b.pat[b.pos] == ',' {
+            b.pos += 1
+            if b.pos < b.pat.len() && b.pat[b.pos] == '}' {
+                unbounded = true
+            } else {
+                max_n = 0
+                while b.pos < b.pat.len() && b.pat[b.pos] >= '0' && b.pat[b.pos] <= '9' {
+                    max_n = max_n * 10 + (b.pat[b.pos] - '0').to_u32()
+                    b.pos += 1
+                }
+            }
+        }
+        if !has_min || b.pos >= b.pat.len() || b.pat[b.pos] != '}' || min_n > 16 || (!unbounded && max_n > 16) || (!unbounded && max_n < min_n) {
+            b.pos = save_pos
+            return f
+        }
+        b.pos += 1
+        if b.pos < b.pat.len() && b.pat[b.pos] == '?' { b.pos += 1 }
+        let orig_outs = f.outs.clone()
+        let cur_start = f.start
+        let cur_outs = f.outs
+        if min_n == 0 && !unbounded && max_n == 0 {
+            let sp = rb_push(mut b, NfaInst { op: .Split, out1: NFA_NONE, out2: NFA_NONE, byte_val: 0u8, negate: false, class_idx: 0u16 })
+            return Frag { start: sp, outs: [sp] }
+        }
+        let k: u32 = 1
+        while k < min_n {
+            let dup = rb_clone_frag(mut b, frag_begin, frag_end, orig_outs)
+            rb_patch(mut b, cur_outs, dup.start)
+            cur_outs = move dup.outs
+            k += 1
+        }
+        if unbounded {
+            if min_n == 0 {
+                let sp = rb_push(mut b, NfaInst { op: .Split, out1: cur_start, out2: NFA_NONE, byte_val: 0u8, negate: false, class_idx: 0u16 })
+                rb_patch(mut b, cur_outs, sp)
+                return Frag { start: sp, outs: [sp | 0x8000_0000u32] }
+            }
+            let dup = rb_clone_frag(mut b, frag_begin, frag_end, orig_outs)
+            let sp = rb_push(mut b, NfaInst { op: .Split, out1: dup.start, out2: NFA_NONE, byte_val: 0u8, negate: false, class_idx: 0u16 })
+            rb_patch(mut b, dup.outs, sp)
+            rb_patch(mut b, cur_outs, sp)
+            return Frag { start: cur_start, outs: [sp | 0x8000_0000u32] }
+        }
+        let opt_start = if min_n == 0 { 1u32 } else { min_n }
+        if min_n == 0 {
+            let sp = rb_push(mut b, NfaInst { op: .Split, out1: cur_start, out2: NFA_NONE, byte_val: 0u8, negate: false, class_idx: 0u16 })
+            cur_outs.push(sp | 0x8000_0000u32)
+            cur_start = sp
+        }
+        let m = opt_start
+        while m < max_n {
+            let dup = rb_clone_frag(mut b, frag_begin, frag_end, orig_outs)
+            let sp = rb_push(mut b, NfaInst { op: .Split, out1: dup.start, out2: NFA_NONE, byte_val: 0u8, negate: false, class_idx: 0u16 })
+            rb_patch(mut b, cur_outs, sp)
+            let next_outs = dup.outs
+            next_outs.push(sp | 0x8000_0000u32)
+            cur_outs = move next_outs
+            m += 1
+        }
+        return Frag { start: cur_start, outs: move cur_outs }
+    }
+    f
+}
+
+priv fn rb_parse_concat(mut b: RegexBuilder, depth: u32) -> Frag {
+    let have = false
+    let acc_start: u32 = 0
+    let acc_outs: Vec<u32> = []
+    while !b.failed && b.pos < b.pat.len() {
+        let c = b.pat[b.pos]
+        if c == '|' || c == ')' {
+            break
+        }
+        let f = rb_parse_repeat(mut b, depth)
+        if !have {
+            acc_start = f.start
+            acc_outs = move f.outs
+            have = true
+        } else {
+            rb_patch(mut b, acc_outs, f.start)
+            acc_outs = move f.outs
+        }
+    }
+    if !have {
+        let sp = rb_push(mut b, NfaInst { op: .Split, out1: NFA_NONE, out2: NFA_NONE, byte_val: 0u8, negate: false, class_idx: 0u16 })
+        return Frag { start: sp, outs: [sp] }
+    }
+    Frag { start: acc_start, outs: move acc_outs }
+}
+
+priv fn rb_parse_alt(mut b: RegexBuilder, depth: u32) -> Frag {
+    let left = rb_parse_concat(mut b, depth)
+    while !b.failed && b.pos < b.pat.len() && b.pat[b.pos] == '|' {
+        b.pos += 1
+        let right = rb_parse_concat(mut b, depth)
+        let sp = rb_push(mut b, NfaInst { op: .Split, out1: left.start, out2: right.start, byte_val: 0u8, negate: false, class_idx: 0u16 })
+        let outs = left.outs
+        outs.append_copy(right.outs)
+        left = Frag { start: sp, outs: move outs }
+    }
+    left
+}
+
+priv fn compile_scm_regex(pat: [u8]) -> CompiledRegex {
+    let b = RegexBuilder {
+        pat: pat.to_vec(),
+        pos: 0,
+        insts: Vec.with_capacity<NfaInst>(pat.len() + 8),
+        classes: Vec.new<CharClass>(),
+        failed: false,
+    }
+    let f = rb_parse_alt(mut b, 0u32)
+    if b.pos != b.pat.len() {
+        b.failed = true
+    }
+    let m_id = rb_push(mut b, NfaInst { op: .Match, out1: NFA_NONE, out2: NFA_NONE, byte_val: 0u8, negate: false, class_idx: 0u16 })
+    rb_patch(mut b, f.outs, m_id)
+    CompiledRegex {
+        insts: move b.insts,
+        classes: move b.classes,
+        start: f.start,
+        valid: !b.failed,
+    }
+}
+
+priv fn nfa_add_state(
+    re: CompiledRegex,
+    state: u32,
+    pos: u64,
+    text_len: u64,
+    gen: u32,
+    mut seen: Vec<u32>,
+    mut list: Vec<u32>,
+    mut stack: Vec<u32>,
+) {
+    stack.clear()
+    stack.push(state)
+    while stack.len() > 0 {
+        let top = stack.len() - 1
+        let cur = stack[top]
+        stack.truncate(top)
+        if cur == NFA_NONE || cur.to_u64() >= re.insts.len() {
+            continue
+        }
+        if seen[cur.to_u64()] == gen {
+            continue
+        }
+        seen[cur.to_u64()] = gen
+        let inst = re.insts[cur.to_u64()]
+        match inst.op {
+            .Split => {
+                if inst.out2 != NFA_NONE { stack.push(inst.out2) }
+                if inst.out1 != NFA_NONE { stack.push(inst.out1) }
+            },
+            .AnchorStart => {
+                if pos == 0u64 && inst.out1 != NFA_NONE {
+                    stack.push(inst.out1)
+                }
+            },
+            .AnchorEnd => {
+                if pos == text_len && inst.out1 != NFA_NONE {
+                    stack.push(inst.out1)
+                }
+            },
+            _ => {
+                list.push(cur)
+            },
+        }
+    }
+}
+
+priv fn eval_scm_regex(re: CompiledRegex, text: [u8]) -> bool {
+    if !re.valid || re.insts.len() == 0 {
+        return false
+    }
+    let n = re.insts.len()
+    let seen = Vec.filled<u32>(n, 0u32)
+    let cur = Vec.with_capacity<u32>(16)
+    let nxt = Vec.with_capacity<u32>(16)
+    let stack = Vec.with_capacity<u32>(16)
+    let gen: u32 = 1u32
+    let tlen = text.len()
+    let i: u64 = 0
+    while i <= tlen {
+        nfa_add_state(re, re.start, i, tlen, gen, mut seen, mut cur, mut stack)
+        for st in cur {
+            if re.insts[st.to_u64()].op is .Match {
+                return true
+            }
+        }
+        if i == tlen {
+            break
+        }
+        let b = text[i]
+        gen += 1u32
+        nxt.clear()
+        for st in cur {
+            let inst = re.insts[st.to_u64()]
+            let matched = match inst.op {
+                .AnyByte => b != '\n',
+                .Literal => b == inst.byte_val,
+                .Class => {
+                    let hit = cc_contains(re.classes[inst.class_idx.to_u64()], b)
+                    if inst.negate { !hit } else { hit }
+                },
+                _ => false,
+            }
+            if matched && inst.out1 != NFA_NONE {
+                nfa_add_state(re, inst.out1, i + 1, tlen, gen, mut seen, mut nxt, mut stack)
+            }
+        }
+        std.mem.swap<Vec<u32>>(mut cur, mut nxt)
+        i += 1
+    }
+    false
+}
+
+/// Zero-dependency `bts_runtime.TextMatcher` pre-compiling regex literals from a `Query`
+/// for `#match?`, `#not-match?`, `#any-match?`, and `#any-not-match?` predicates.
+pub struct ScmRegexMatcher {
+    priv compiled: Vec<CompiledRegex>
+}
+
+/// Pre-compile all regex predicate string literals used by `query`.
+pub fn ScmRegexMatcher.for_query(q: bts_runtime.Query) -> ScmRegexMatcher {
+    let sc = bts_runtime.query_string_count(q).to_u64()
+    let empty_re = CompiledRegex { insts: [], classes: [], start: 0u32, valid: false }
+    let compiled = Vec.with_capacity<CompiledRegex>(sc)
+    for _ in 0u64..sc {
+        compiled.push(empty_re.clone())
+    }
+    let pc = bts_runtime.query_pattern_count(q).to_u64()
+    let pi: u64 = 0
+    while pi < pc {
+        let steps = bts_runtime.query_predicates_for_pattern(q, bts_runtime.PatternId.from_u16(pi.to_u16()))
+        let i: u64 = 0
+        let n = steps.len()
+        while i < n {
+            let start = i
+            while i < n && !(steps[i] is .Done) {
+                i += 1
+            }
+            let end = i
+            if i < n { i += 1 }
+            if end - start == 3 {
+                if steps[start] is .Text(op_id) {
+                    let op = bts_runtime.query_string_value(q, op_id)
+                    if op.eq("match?") || op.eq("not-match?") || op.eq("any-match?") || op.eq("any-not-match?") {
+                        if steps[start + 2] is .Text(rid) {
+                            let idx = rid.index()
+                            if idx < compiled.len() && !compiled[idx].valid {
+                                compiled[idx] = compile_scm_regex(bts_runtime.query_string_value(q, rid))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        pi += 1
+    }
+    ScmRegexMatcher { compiled: move compiled }
+}
+
+impl bts_runtime.TextMatcher for ScmRegexMatcher {
+    fn is_match(mut s: ScmRegexMatcher, regex_id: bts_runtime.StringId, text: [u8]) -> bool {
+        let idx = regex_id.index()
+        if idx >= s.compiled.len() {
+            return false
+        }
+        eval_scm_regex(s.compiled[idx], text)
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Line span normalization & painting helpers
+// -----------------------------------------------------------------------------
+
+/// Normalize raw highlight spans for a single line: drop empty/backwards ranges, clip overlapping
+/// prefixes against earlier spans, and merge adjacent spans sharing the same `HighlightToken`.
+pub fn normalize_line_spans(spans: [HighlightSpan]) -> Vec<HighlightSpan> {
+    let out = Vec.with_capacity<HighlightSpan>(spans.len())
+    for sp in spans {
+        let prev_end: u32 = if out.len() > 0 { out[out.len() - 1].end_byte } else { 0u32 }
+        let start = if sp.start_byte > prev_end { sp.start_byte } else { prev_end }
+        if start >= sp.end_byte {
+            continue
+        }
+        if out.len() > 0 {
+            let last_idx = out.len() - 1
+            if out[last_idx].end_byte == start && out[last_idx].token == sp.token {
+                out[last_idx].end_byte = sp.end_byte
+                continue
+            }
+        }
+        out.push(HighlightSpan { start_byte: start, end_byte: sp.end_byte, token: sp.token })
+    }
+    out
+}
+
+@derive(Copy)
+priv struct LineBounds {
+    priv start: u32
+    priv content_end: u32
+}
+
+priv fn compute_line_bounds(bytes: [u8]) -> Vec<LineBounds> {
+    let lines = Vec.with_capacity<LineBounds>(16)
+    let n = bytes.len()
+    if n == 0 {
+        return lines
+    }
+    let line_start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if bytes[i] == '\n' {
+            lines.push(LineBounds { start: line_start.to_u32(), content_end: i.to_u32() })
+            line_start = i + 1
+        }
+        i += 1
+    }
+    if line_start <= n && (line_start < n || bytes[n - 1] != '\n') {
+        lines.push(LineBounds { start: line_start.to_u32(), content_end: n.to_u32() })
+    }
+    lines
+}
+
+@derive(Copy)
+priv struct PaintedCapture {
+    priv start_byte: u32
+    priv end_byte: u32
+    priv token: HighlightToken
+    priv pattern_idx: u16
+    priv order: u32
+}
+
+priv fn paint_line_captures(line_len: u32, raw: Vec<PaintedCapture>) -> Vec<HighlightSpan> {
+    if line_len == 0 || raw.len() == 0 {
+        return []
+    }
+    // Collect unique sorted split boundary points within [0, line_len].
+    let pts = Vec.with_capacity<u32>(raw.len() * 2)
+    for c in raw {
+        pts.push(c.start_byte)
+        pts.push(c.end_byte)
+    }
+    pts.sort()
+    let uniq = Vec.with_capacity<u32>(pts.len())
+    for pt in pts {
+        if uniq.len() == 0 || uniq[uniq.len() - 1] != pt {
+            uniq.push(pt)
+        }
+    }
+    let out = Vec.with_capacity<HighlightSpan>(uniq.len())
+    if uniq.len() < 2 {
+        return out
+    }
+    let seg_i: u64 = 0
+    while seg_i + 1 < uniq.len() {
+        let a = uniq[seg_i]
+        let b = uniq[seg_i + 1]
+        if a < b {
+            // Winner on [a, b): smallest span length (innermost capture), breaking ties by
+            // later pattern_idx / later capture order (standard Tree-sitter highlights.scm precedence).
+            let found = false
+            let best_len: u32 = std.u32.MAX
+            let best_pat: u16 = 0u16
+            let best_ord: u32 = 0u32
+            let best_tok = HighlightToken.Comment
+            for c in raw {
+                if c.start_byte <= a && b <= c.end_byte {
+                    let clen = c.end_byte - c.start_byte
+                    let better = !found
+                        || clen < best_len
+                        || (clen == best_len && (c.pattern_idx > best_pat || (c.pattern_idx == best_pat && c.order >= best_ord)))
+                    if better {
+                        found = true
+                        best_len = clen
+                        best_pat = c.pattern_idx
+                        best_ord = c.order
+                        best_tok = c.token
+                    }
+                }
+            }
+            if found {
+                if out.len() > 0 {
+                    let li = out.len() - 1
+                    if out[li].end_byte == a && out[li].token == best_tok {
+                        out[li].end_byte = b
+                    } else {
+                        out.push(HighlightSpan { start_byte: a, end_byte: b, token: best_tok })
+                    }
+                } else {
+                    out.push(HighlightSpan { start_byte: a, end_byte: b, token: best_tok })
+                }
+            }
+        }
+        seg_i += 1
+    }
+    out
+}
+
+// -----------------------------------------------------------------------------
+// Incremental Highlighter (Tree-sitter + `pkg/syntax` fallback)
+// -----------------------------------------------------------------------------
+
+@derive(Copy, std.Eq, std.Show)
+pub enum HighlighterKind {
+    TreeSitter
+    SyntaxFallback
+}
+
+/// Incremental syntax highlighter supporting both registered Tree-sitter `LanguageBundle`s
+/// and zero-cost `pkg/syntax` line-lexer fallback (`caps: []`).
+pub struct Highlighter {
+    priv kind: HighlighterKind
+    priv syntax_hint: str
+    priv syntax_checkpoints: Vec<syntax.Lexer>
+    priv bundles: Vec<LanguageBundle>
+    priv langs: Vec<bts_runtime.Language>
+    priv queries: Vec<bts_runtime.Query>
+    priv matchers: Vec<ScmRegexMatcher>
+    priv capture_tokens: Vec<Option<HighlightToken>>
+    priv parser: bts_runtime.Parser
+    priv cursor: bts_runtime.QueryCursor
+    priv trees: Vec<bts_runtime.Tree>
+    priv edited_root: u32
+    priv has_edited_root: bool
+    priv dirty: bool
+    priv has_parsed: bool
+}
+
+/// Create a `Highlighter` backed by a Tree-sitter `LanguageBundle` (lazily decompressing `.bstb`
+/// and compiling `highlights_scm` once).
+pub fn Highlighter.from_bundle(bundle: LanguageBundle) -> Highlighter fails { bts_runtime.BadTable, bts_runtime.BadQuery } {
+    let lang = bundle.load_language()?
+    let queries = Vec.new<bts_runtime.Query>()
+    let matchers = Vec.new<ScmRegexMatcher>()
+    let cap_tokens = Vec.new<Option<HighlightToken>>()
+    if !bundle.highlights_scm.is_empty() {
+        let q = bts_runtime.query_new_bundled(lang, bundle.highlights_scm)?
+        let cc = bts_runtime.query_capture_count(q).to_u64()
+        cap_tokens = Vec.with_capacity<Option<HighlightToken>>(cc)
+        for ci in 0u64..cc {
+            let name_bytes = bts_runtime.query_capture_name(q, bts_runtime.CaptureId.from_u32(ci.to_u32()))
+            let name_str = match (try std.text.from_utf8_slice(name_bytes)) {
+                .Ok(s) => s,
+                .Err(_) => "",
+            }
+            cap_tokens.push(from_scope(name_str))
+        }
+        matchers.push(ScmRegexMatcher.for_query(q))
+        queries.push(move q)
+    }
+    Highlighter {
+        kind: .TreeSitter,
+        syntax_hint: "",
+        syntax_checkpoints: [],
+        bundles: [bundle.clone()],
+        langs: [move lang],
+        queries: move queries,
+        matchers: move matchers,
+        capture_tokens: move cap_tokens,
+        parser: bts_runtime.parser_new(),
+        cursor: bts_runtime.query_cursor_new(),
+        trees: [],
+        edited_root: bts_runtime.NODE_NONE,
+        has_edited_root: false,
+        dirty: true,
+        has_parsed: false,
+    }
+}
+
+/// Create a zero-cost `pkg/syntax` fallback `Highlighter` for `syntax_hint` (e.g. `"rs"`, `"py"`, `""`).
+pub fn Highlighter.from_syntax(syntax_hint: str) -> Highlighter {
+    Highlighter {
+        kind: .SyntaxFallback,
+        syntax_hint: syntax_hint.clone(),
+        syntax_checkpoints: [],
+        bundles: [],
+        langs: [],
+        queries: [],
+        matchers: [],
+        capture_tokens: [],
+        parser: bts_runtime.parser_new(),
+        cursor: bts_runtime.query_cursor_new(),
+        trees: [],
+        edited_root: bts_runtime.NODE_NONE,
+        has_edited_root: false,
+        dirty: true,
+        has_parsed: false,
+    }
+}
+
+/// Return whether this `Highlighter` uses Tree-sitter or `pkg/syntax` fallback.
+pub fn Highlighter.kind(hl: Highlighter) -> HighlighterKind {
+    hl.kind
+}
+
+/// Notify the highlighter that the underlying document changed according to `edit`.
+/// In Tree-sitter mode, applies the COW edit immediately to the cached syntax tree so consecutive
+/// edits compose cleanly before the next incremental reparse.
+pub fn Highlighter.edited(mut hl: Highlighter, edit: TextEdit) {
+    hl.dirty = true
+    match hl.kind {
+        .TreeSitter => {
+            if hl.trees.len() > 0 {
+                let rt_edit = text_edit_to_runtime(edit)
+                hl.edited_root = bts_runtime.parser_apply_edit(mut hl.parser, mut hl.trees[0u64], rt_edit)
+                hl.has_edited_root = true
+            }
+        },
+        .SyntaxFallback => {
+            let cut = edit.start.row.to_u64()
+            if cut < hl.syntax_checkpoints.len() {
+                hl.syntax_checkpoints.truncate(cut)
+            }
+        },
+    }
+}
+
+/// Highlight lines `start_line..=end_line` (0-indexed, inclusive) of `text`, writing one
+/// `LineHighlights` per highlighted line into `out` (cleared first).
+///
+/// Each line's spans are sorted by `start_byte`, non-overlapping, adjacent-merged, and strictly
+/// exclude `\n`. `max_steps` bounds the number of lines highlighted in this call (`0` = unbounded);
+/// returns `true` when the entire requested `start_line..=end_line` range is complete, or `false`
+/// when sliced early by `max_steps`.
+pub fn Highlighter.highlight_range(
+    mut hl: Highlighter,
+    text: str,
+    start_line: u32,
+    end_line: u32,
+    max_steps: u32,
+    mut out: Vec<LineHighlights>,
+) -> bool {
+    out.clear()
+    let bytes: [u8] = text
+    let lines = compute_line_bounds(bytes)
+    if lines.len() == 0 {
+        hl.dirty = false
+        return true
+    }
+    let last_doc_line = (lines.len() - 1).to_u32()
+    if start_line > last_doc_line || start_line > end_line {
+        return true
+    }
+    let clamped_end = if end_line > last_doc_line { last_doc_line } else { end_line }
+    let target_count = clamped_end - start_line + 1u32
+    let (batch_end, finished) = if max_steps > 0u32 && target_count > max_steps {
+        (start_line + max_steps - 1u32, false)
+    } else {
+        (clamped_end, true)
+    }
+
+    match hl.kind {
+        .SyntaxFallback => {
+            hl.highlight_range_syntax(text, lines, start_line, batch_end, mut out)
+            hl.dirty = false
+            return finished
+        },
+        .TreeSitter => {
+            hl.highlight_range_ts(bytes, lines, start_line, batch_end, mut out)
+            return finished
+        },
+    }
+}
+
+priv fn Highlighter.highlight_range_syntax(
+    mut hl: Highlighter,
+    text: str,
+    lines: Vec<LineBounds>,
+    start_line: u32,
+    batch_end: u32,
+    mut out: Vec<LineHighlights>,
+) {
+    let want_end = batch_end.to_u64()
+    if hl.syntax_checkpoints.len() == 0 {
+        hl.syntax_checkpoints.push(syntax.start(hl.syntax_hint))
+    }
+    let raw_spans = Vec.with_capacity<syntax.Span>(32)
+    // Advance cached lexer checkpoints up to `start_line`.
+    let cur_line = hl.syntax_checkpoints.len() - 1
+    while cur_line < start_line.to_u64() && cur_line < lines.len() {
+        let lb = lines[cur_line]
+        let lexer = hl.syntax_checkpoints[cur_line]
+        let line_view: view str = text[lb.start.to_u64()..lb.content_end.to_u64()]
+        syntax.lex_line(mut lexer, line_view.to_owned(), mut raw_spans)
+        hl.syntax_checkpoints.push(lexer)
+        cur_line += 1
+    }
+    let line_idx = start_line.to_u64()
+    while line_idx <= want_end {
+        let lb = lines[line_idx]
+        let lexer = hl.syntax_checkpoints[line_idx]
+        let line_view: view str = text[lb.start.to_u64()..lb.content_end.to_u64()]
+        syntax.lex_line(mut lexer, line_view.to_owned(), mut raw_spans)
+        if line_idx + 1 == hl.syntax_checkpoints.len() {
+            hl.syntax_checkpoints.push(lexer)
+        } else if line_idx + 1 < hl.syntax_checkpoints.len() {
+            hl.syntax_checkpoints[line_idx + 1] = lexer
+        }
+        let mapped = Vec.with_capacity<HighlightSpan>(raw_spans.len())
+        for sp in raw_spans {
+            if syntax_tone_to_token(sp.tone) is .Some(tok) {
+                let s32 = sp.start.to_u32()
+                let e32 = sp.end.to_u32()
+                let max_len = lb.content_end - lb.start
+                if e32 > max_len { e32 = max_len }
+                if s32 < e32 {
+                    mapped.push(HighlightSpan { start_byte: s32, end_byte: e32, token: tok })
+                }
+            }
+        }
+        out.push(LineHighlights {
+            line: line_idx.to_u32(),
+            spans: normalize_line_spans(mapped),
+        })
+        line_idx += 1
+    }
+}
+
+priv fn Highlighter.highlight_range_ts(
+    mut hl: Highlighter,
+    bytes: [u8],
+    lines: Vec<LineBounds>,
+    start_line: u32,
+    batch_end: u32,
+    mut out: Vec<LineHighlights>,
+) {
+    if hl.bundles.len() == 0 || hl.langs.len() == 0 {
+        return
+    }
+    if !hl.has_parsed || hl.dirty {
+        if hl.trees.len() > 0 && hl.has_edited_root {
+            let live_hint = bytes.len() + 64u64
+            hl.bundles[0u64].parse_incremental(
+                mut hl.parser,
+                mut hl.trees[0u64],
+                hl.langs[0u64],
+                bytes,
+                hl.edited_root,
+                live_hint,
+            )
+            hl.has_edited_root = false
+        } else {
+            let fresh = hl.bundles[0u64].parse_fresh(mut hl.parser, hl.langs[0u64], bytes)
+            hl.trees.clear()
+            hl.trees.push(move fresh)
+            hl.has_edited_root = false
+        }
+        hl.has_parsed = true
+        hl.dirty = false
+    }
+    let span_count = (batch_end - start_line + 1u32).to_u64()
+    if hl.queries.len() == 0 || hl.trees.len() == 0 {
+        for off in 0u64..span_count {
+            out.push(LineHighlights { line: start_line + off.to_u32(), spans: [] })
+        }
+        return
+    }
+
+    let range_start = lines[start_line.to_u64()].start
+    let range_end = lines[batch_end.to_u64()].content_end
+    // Extend end_byte past trailing newline if present so tokens touching EOL are included.
+    let query_end = if range_end.to_u64() < bytes.len() { range_end + 1u32 } else { range_end }
+
+    let per_line = Vec.with_capacity<Vec<PaintedCapture>>(span_count)
+    for _ in 0u64..span_count {
+        per_line.push([])
+    }
+
+    let _ = bts_runtime.query_cursor_set_byte_range(mut hl.cursor, range_start, query_end)
+    bts_runtime.query_cursor_exec_root(mut hl.cursor, hl.trees[0u64])
+
+    let ord: u32 = 0u32
+    while bts_runtime.query_cursor_next_capture(mut hl.cursor, hl.queries[0u64], hl.trees[0u64], hl.langs[0u64]) is .Some(hit) {
+        let caps = bts_runtime.query_cursor_captures(hl.cursor, hit.info)
+        let pred_ok = if hl.matchers.len() > 0 {
+            bts_runtime.query_eval_text_predicates(
+                hl.queries[0u64],
+                hit.info.pattern,
+                caps,
+                bytes,
+                mut hl.matchers[0u64],
+            )
+        } else {
+            bts_runtime.query_eval_exact_predicates(hl.queries[0u64], hit.info.pattern, caps, bytes)
+        }
+        if !pred_ok {
+            continue
+        }
+        let cidx = hit.capture_index.to_u64()
+        if cidx >= caps.len() {
+            continue
+        }
+        let cap = caps[cidx]
+        let tok_idx = cap.capture.index()
+        if tok_idx >= hl.capture_tokens.len() {
+            continue
+        }
+        let .Some(tok) = hl.capture_tokens[tok_idx] else {
+            continue
+        }
+        let ns = cap.node.start_byte
+        let ne = cap.node.end_byte
+        if ns >= ne || ne <= range_start || ns >= query_end {
+            continue
+        }
+        let first_l = cap.node.start_point.row
+        let last_l = cap.node.end_point.row
+        if first_l < start_line { first_l = start_line }
+        if last_l > batch_end { last_l = batch_end }
+        let l = first_l
+        while l <= last_l {
+            let lb = lines[l.to_u64()]
+            let cs = if ns > lb.start { ns } else { lb.start }
+            let ce = if ne < lb.content_end { ne } else { lb.content_end }
+            if cs < ce {
+                let rel_s = cs - lb.start
+                let rel_e = ce - lb.start
+                per_line[(l - start_line).to_u64()].push(PaintedCapture {
+                    start_byte: rel_s,
+                    end_byte: rel_e,
+                    token: tok,
+                    pattern_idx: hit.info.pattern.raw_u16(),
+                    order: ord,
+                })
+            }
+            l += 1u32
+        }
+        ord += 1u32
+    }
+
+    for off in 0u64..span_count {
+        let l = start_line + off.to_u32()
+        let lb = lines[l.to_u64()]
+        let line_len = lb.content_end - lb.start
+        out.push(LineHighlights {
+            line: l,
+            spans: paint_line_captures(line_len, per_line[off]),
+        })
+    }
+}
+
+/// Access the cached `bts_runtime.Tree` after at least one `highlight_range` call in Tree-sitter mode.
+pub fn Highlighter.has_tree(hl: Highlighter) -> bool {
+    hl.trees.len() > 0
+}

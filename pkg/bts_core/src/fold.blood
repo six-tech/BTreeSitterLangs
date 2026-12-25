@@ -1,0 +1,260 @@
+/// Tree-sitter `folds.scm` query runner, fold-set normalization, and edit-carrying utilities (`caps: []`).
+namespace bts_core
+
+/// Normalize raw `FoldRange` entries to enforce exact legacy `fold_set::normalize` invariants:
+/// 1. Clamp `end_line <= last_line`
+/// 2. Retain only non-empty ranges (`start_line < end_line`)
+/// 3. Sort by `(start_line asc, end_line desc)`
+/// 4. Deduplicate by `start_line`, keeping the outermost (largest `end_line`)
+/// 5. Drop any range that crosses an earlier open fold's `end_line`, leaving strictly nested trees.
+pub fn normalize_folds(mut ranges: Vec<FoldRange>, last_line: u32) -> Vec<FoldRange> {
+    if last_line == 0u32 || ranges.len() == 0 {
+        return []
+    }
+    let filtered = Vec.with_capacity<FoldRange>(ranges.len())
+    for r in ranges {
+        let clamped_end = if r.end_line > last_line { last_line } else { r.end_line }
+        if r.start_line < clamped_end {
+            filtered.push(FoldRange { start_line: r.start_line, end_line: clamped_end })
+        }
+    }
+    filtered.sort_by { a, b =>
+        if a.start_line < b.start_line {
+            std.Ordering.Less
+        } else if a.start_line > b.start_line {
+            std.Ordering.Greater
+        } else if a.end_line > b.end_line {
+            std.Ordering.Less
+        } else if a.end_line < b.end_line {
+            std.Ordering.Greater
+        } else {
+            std.Ordering.Equal
+        }
+    }
+    let deduped = Vec.with_capacity<FoldRange>(filtered.len())
+    for r in filtered {
+        if deduped.len() == 0 || deduped[deduped.len() - 1].start_line != r.start_line {
+            deduped.push(r)
+        }
+    }
+    let open = Vec.with_capacity<FoldRange>(16)
+    let out = Vec.with_capacity<FoldRange>(deduped.len())
+    for r in deduped {
+        while open.len() > 0 && open[open.len() - 1].end_line < r.start_line {
+            open.truncate(open.len() - 1)
+        }
+        if open.len() > 0 && r.end_line > open[open.len() - 1].end_line {
+            continue
+        }
+        open.push(r)
+        out.push(r)
+    }
+    out
+}
+
+/// Normalize `ranges` given a document `line_count` (returns `[]` when `line_count <= 1`).
+pub fn normalize_folds_for_line_count(move ranges: Vec<FoldRange>, line_count: u32) -> Vec<FoldRange> {
+    if line_count <= 1u32 {
+        return []
+    }
+    normalize_folds(mut ranges, line_count - 1u32)
+}
+
+priv fn sat_add_delta_u32(val: u32, delta: i64) -> u32 {
+    let v = val.to_i64() + delta
+    if v < 0i64 {
+        0u32
+    } else if v > std.u32.MAX.to_i64() {
+        std.u32.MAX
+    } else {
+        v.to_u32()
+    }
+}
+
+/// Carry a single `FoldRange` across a line edit replacing `first_line..first_line + old_line_count`
+/// with `first_line..first_line + new_line_count` (exact match to legacy `fold_set::carry`).
+/// Returns `.None` when nothing remains to hide (`end_line <= start_line`).
+pub fn carry_fold_range(
+    range: FoldRange,
+    first_line: u32,
+    old_line_count: u32,
+    new_line_count: u32,
+) -> Option<FoldRange> {
+    let old_end = first_line.saturating_add(old_line_count)
+    let delta = new_line_count.to_i64() - old_line_count.to_i64()
+    if range.end_line < first_line {
+        return .Some(range)
+    }
+    if range.start_line >= old_end {
+        return .Some(FoldRange {
+            start_line: sat_add_delta_u32(range.start_line, delta),
+            end_line: sat_add_delta_u32(range.end_line, delta),
+        })
+    }
+    let new_end_excl = first_line.saturating_add(new_line_count)
+    let raw_last = if new_end_excl > 0u32 { new_end_excl - 1u32 } else { 0u32 }
+    let last_new = if raw_last > first_line { raw_last } else { first_line }
+    let start = if range.start_line < first_line {
+        range.start_line
+    } else if range.start_line < last_new {
+        range.start_line
+    } else {
+        last_new
+    }
+    let end = if range.end_line >= old_end {
+        sat_add_delta_u32(range.end_line, delta)
+    } else if range.end_line < last_new {
+        range.end_line
+    } else {
+        last_new
+    }
+    if end > start {
+        .Some(FoldRange { start_line: start, end_line: end })
+    } else {
+        .None
+    }
+}
+
+/// Carry a normalized set of `FoldRange`s across `edit`, preserving sorted non-crossing invariants.
+pub fn carry_folds(ranges: [FoldRange], edit: TextEdit) -> Vec<FoldRange> {
+    let first_line = edit.start.row
+    let old_line_count = if edit.old_end.row >= edit.start.row {
+        edit.old_end.row - edit.start.row + 1u32
+    } else {
+        1u32
+    }
+    let new_line_count = if edit.new_end.row >= edit.start.row {
+        edit.new_end.row - edit.start.row + 1u32
+    } else {
+        1u32
+    }
+    let carried = Vec.with_capacity<FoldRange>(ranges.len())
+    for r in ranges {
+        if carry_fold_range(r, first_line, old_line_count, new_line_count) is .Some(next) {
+            carried.push(next)
+        }
+    }
+    normalize_folds(mut carried, std.u32.MAX)
+}
+
+/// Return the fold starting on `line`, or else the innermost fold containing `line`
+/// (exact match to legacy `fold_set::fold_for`).
+pub fn fold_for(ranges: [FoldRange], line: u32) -> Option<FoldRange> {
+    let best: Option<FoldRange> = .None
+    for r in ranges {
+        if r.start_line > line {
+            break
+        }
+        if r.start_line == line {
+            return .Some(r)
+        }
+        if r.end_line >= line {
+            best = .Some(r)
+        }
+    }
+    best
+}
+
+/// Compute 1-based nesting depth for each fold in a normalized `ranges` slice.
+pub fn fold_levels(ranges: [FoldRange]) -> Vec<u32> {
+    let open = Vec.with_capacity<u32>(16)
+    let out = Vec.with_capacity<u32>(ranges.len())
+    for r in ranges {
+        while open.len() > 0 && open[open.len() - 1] < r.start_line {
+            open.truncate(open.len() - 1)
+        }
+        open.push(r.end_line)
+        out.push(open.len().to_u32())
+    }
+    out
+}
+
+/// Return only the outermost folds (nesting level 1) of a normalized `ranges` slice.
+pub fn outermost_folds(ranges: [FoldRange]) -> Vec<FoldRange> {
+    let out = Vec.with_capacity<FoldRange>(ranges.len())
+    for r in ranges {
+        if out.len() == 0 || r.start_line > out[out.len() - 1].end_line {
+            out.push(r)
+        }
+    }
+    out
+}
+
+priv fn count_doc_lines(bytes: [u8]) -> u32 {
+    if bytes.len() == 0 {
+        return 0u32
+    }
+    let nl = std.bytes.count_byte(bytes, '\n')
+    let count = if bytes[bytes.len() - 1] == '\n' { nl } else { nl + 1 }
+    if count > std.u32.MAX.to_u64() { std.u32.MAX } else { count.to_u32() }
+}
+
+priv fn is_fold_capture_name(name: [u8]) -> bool {
+    if name.eq("fold") {
+        return true
+    }
+    name.len() > 5 && name[0u64..5u64].eq("fold.")
+}
+
+/// Execute a compiled `folds.scm` query against `(tree, lang, src)` and return normalized `FoldRange`s.
+pub fn extract_folds_with_query(
+    q: bts_runtime.Query,
+    lang: bts_runtime.Language,
+    tree: bts_runtime.Tree,
+    src: [u8],
+) -> Vec<FoldRange> {
+    let line_count = count_doc_lines(src)
+    if line_count <= 1u32 {
+        return []
+    }
+    let last_line = line_count - 1u32
+    let cc = bts_runtime.query_capture_count(q).to_u64()
+    let is_fold = Vec.with_capacity<bool>(cc)
+    for ci in 0u64..cc {
+        let cname = bts_runtime.query_capture_name(q, bts_runtime.CaptureId.from_u32(ci.to_u32()))
+        is_fold.push(is_fold_capture_name(cname))
+    }
+    let matcher = ScmRegexMatcher.for_query(q)
+    let cursor = bts_runtime.query_cursor_new()
+    bts_runtime.query_cursor_exec_root(mut cursor, tree)
+    let raw = Vec.with_capacity<FoldRange>(32)
+    while bts_runtime.query_cursor_next_capture(mut cursor, q, tree, lang) is .Some(hit) {
+        let caps = bts_runtime.query_cursor_captures(cursor, hit.info)
+        if !bts_runtime.query_eval_text_predicates(q, hit.info.pattern, caps, src, mut matcher) {
+            continue
+        }
+        let cidx = hit.capture_index.to_u64()
+        if cidx >= caps.len() {
+            continue
+        }
+        let cap = caps[cidx]
+        let cap_i = cap.capture.index()
+        if cap_i >= is_fold.len() || !is_fold[cap_i] {
+            continue
+        }
+        let start_l = cap.node.start_point.row
+        let end_l = cap.node.end_point.row
+        if cap.node.end_point.col == 0u32 && end_l > start_l {
+            end_l -= 1u32
+        }
+        if start_l < end_l {
+            raw.push(FoldRange { start_line: start_l, end_line: end_l })
+        }
+    }
+    normalize_folds(mut raw, last_line)
+}
+
+/// Compile `bundle.folds_scm` and extract normalized `FoldRange`s from `(lang, tree, text)`.
+pub fn extract_folds(
+    bundle: LanguageBundle,
+    lang: bts_runtime.Language,
+    tree: bts_runtime.Tree,
+    text: str,
+) -> Vec<FoldRange> fails { bts_runtime.BadQuery } {
+    if bundle.folds_scm.is_empty() {
+        return []
+    }
+    let q = bts_runtime.query_new_bundled(lang, bundle.folds_scm)?
+    let bytes: [u8] = text
+    extract_folds_with_query(q, lang, tree, bytes)
+}
