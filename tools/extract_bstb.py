@@ -892,14 +892,15 @@ def parse_symbol_metadata(text: str, total_syms: int, sym_map: dict[str, int]) -
     if blk is None:
         return out
     body = strip_c_comments(blk[0])
+    meta_re = re.compile(r"\[\s*([^\]]+)\s*\]\s*=\s*\{")
     i = 0
     n = len(body)
     while i < n:
-        m = re.search(r"\[\s*([^\]]+)\s*\]\s*=\s*\{", body[i:])
+        m = meta_re.search(body, i)
         if not m:
             break
         idx = resolve_int_or_sym(m.group(1), sym_map)
-        open_b = i + m.end() - 1
+        open_b = m.end() - 1
         close_b = find_balanced_braces(body, open_b)
         entry = body[open_b + 1 : close_b]
         flags = 0
@@ -986,14 +987,15 @@ def parse_alias_sequences(text: str, prod_count: int, max_alias_len: int, sym_ma
     if blk is None:
         return out
     body = strip_c_comments(blk[0])
+    alias_re = re.compile(r"\[\s*(\d+)\s*\]\s*=\s*\{")
     i = 0
     n = len(body)
     while i < n:
-        m = re.search(r"\[\s*(\d+)\s*\]\s*=\s*\{", body[i:])
+        m = alias_re.search(body, i)
         if not m:
             break
         pid = int(m.group(1), 10)
-        open_b = i + m.end() - 1
+        open_b = m.end() - 1
         close_b = find_balanced_braces(body, open_b)
         row = body[open_b + 1 : close_b]
         for sm in re.finditer(r"\[\s*(\d+)\s*\]\s*=\s*([A-Za-z0-9_]+)", row):
@@ -1028,14 +1030,15 @@ def parse_lex_modes(text: str, state_count: int) -> list[tuple[int, int, int]]:
     if blk is None:
         raise ValueError("Missing ts_lex_modes in parser.c")
     body = strip_c_comments(blk[0])
+    lex_mode_re = re.compile(r"\[\s*(?:STATE\s*\(\s*(\d+)\s*\)|(\d+))\s*\]\s*=\s*\{")
     i = 0
     n = len(body)
     while i < n:
-        m = re.search(r"\[\s*(?:STATE\s*\(\s*(\d+)\s*\)|(\d+))\s*\]\s*=\s*\{", body[i:])
+        m = lex_mode_re.search(body, i)
         if not m:
             break
         idx = int(m.group(1) or m.group(2), 10)
-        open_b = i + m.end() - 1
+        open_b = m.end() - 1
         close_b = find_balanced_braces(body, open_b)
         entry = body[open_b + 1 : close_b]
         lm = 0
@@ -1278,14 +1281,15 @@ def parse_external_scanner(
     close_b = find_balanced_braces(text, open_b)
     ebody = strip_c_comments(text[open_b + 1 : close_b])
     ext_states = [0] * (ext_state_count * ext_token_count)
+    ext_row_re = re.compile(r"\[\s*(\d+)\s*\]\s*=\s*\{")
     i = 0
     n = len(ebody)
     while i < n:
-        rm = re.search(r"\[\s*(\d+)\s*\]\s*=\s*\{", ebody[i:])
+        rm = ext_row_re.search(ebody, i)
         if not rm:
             break
         est = int(rm.group(1), 10)
-        ob = i + rm.end() - 1
+        ob = rm.end() - 1
         cb = find_balanced_braces(ebody, ob)
         row = ebody[ob + 1 : cb]
         for fm in re.finditer(r"\[\s*([^\]]+)\s*\]\s*=\s*(true|false)", row):
@@ -1310,14 +1314,15 @@ def parse_reserved_words(text: str, max_rw_size: int, sym_map: dict[str, int]) -
     close_b = find_balanced_braces(text, open_b)
     rbody = strip_c_comments(text[open_b + 1 : close_b])
     out = [0] * (rw_set_count * max_rw_size)
+    rw_row_re = re.compile(r"\[\s*(\d+)\s*\]\s*=\s*\{")
     i = 0
     n = len(rbody)
     while i < n:
-        rm = re.search(r"\[\s*(\d+)\s*\]\s*=\s*\{", rbody[i:])
+        rm = rw_row_re.search(rbody, i)
         if not rm:
             break
         sid = int(rm.group(1), 10)
-        ob = i + rm.end() - 1
+        ob = rm.end() - 1
         cb = find_balanced_braces(rbody, ob)
         row = rbody[ob + 1 : cb]
         col = 0
