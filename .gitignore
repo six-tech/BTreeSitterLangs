@@ -1,0 +1,11 @@
+.blood/
+artifacts-temp/
+*.profraw
+*.exe
+*.obj
+*.pdb
+target/
+dist/
+__pycache__/
+*.pyc
+todo/

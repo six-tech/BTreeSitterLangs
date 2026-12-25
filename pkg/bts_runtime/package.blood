@@ -1,0 +1,8 @@
+/// Pure-Blood (`caps: []`) incremental GLR Tree-sitter parser runtime and SipKey-seeded TSQuery engine.
+Package {
+    name: "bts_runtime"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio, .Clock]
+    deps: []
+}

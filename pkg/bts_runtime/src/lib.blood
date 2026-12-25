@@ -1,0 +1,5 @@
+/// Pure-Blood incremental GLR Tree-sitter runtime (`bts_runtime`, `caps: []`).
+namespace bts_runtime
+
+/// Package semantic version.
+pub const VERSION: str = "0.1.0"

@@ -1,0 +1,48 @@
+/// Frozen shared contract types for `bts_core` (do not break downstream signatures).
+namespace bts_core
+
+/// Eight-variant semantic highlight token matching legacy `EditorToken`.
+@derive(Copy, std.Eq, std.Show)
+pub enum HighlightToken {
+    Comment
+    Keyword
+    String
+    Number
+    Title
+    Attr
+    Built
+    Deletion
+}
+
+/// Inclusive-start, inclusive-end line range for a collapsible code fold (`start_line < end_line`).
+@derive(Copy, std.Eq, std.Show)
+pub struct FoldRange {
+    pub start_line: u32
+    pub end_line: u32
+}
+
+/// Zero-indexed `(row, col)` byte position in a source buffer.
+@derive(Copy, std.Eq, std.Show)
+pub struct TextPoint {
+    pub row: u32
+    pub col: u32
+}
+
+/// Incremental text edit descriptor applied to syntax trees and highlighters.
+@derive(Copy, std.Eq, std.Show)
+pub struct TextEdit {
+    pub start_byte: u32
+    pub old_end_byte: u32
+    pub new_end_byte: u32
+    pub start: TextPoint
+    pub old_end: TextPoint
+    pub new_end: TextPoint
+}
+
+/// Single highlighted byte range within a line (`start_byte < end_byte`).
+@derive(Copy, std.Eq, std.Show)
+pub struct HighlightSpan {
+    pub start_byte: u32
+    pub end_byte: u32
+    pub token: HighlightToken
+}

@@ -1,0 +1,5 @@
+/// Unified Tree-sitter language registry, incremental highlighter, and code folding engine (`bts_core`).
+namespace bts_core
+
+/// Package semantic version.
+pub const VERSION: str = "0.1.0"

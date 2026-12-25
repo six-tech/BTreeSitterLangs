@@ -1,0 +1,11 @@
+/// Unified Tree-sitter language registry, incremental highlighter, and code folding engine (`caps: []`).
+Package {
+    name: "bts_core"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "bts_runtime" }
+        Dep { name: "syntax", source: .Blood }
+    ]
+}
