@@ -559,7 +559,7 @@ class DfaData:
 def parse_character_range_tables(text: str) -> dict[str, Intervals]:
     """Parses `static const TSCharacterRange <name>[] = { {lo, hi}, ... };` tables."""
     tables: dict[str, Intervals] = {}
-    for m in re.finditer(r"static\s+const\s+TSCharacterRange\s+(\w+)\s*\[\s*\]\s*=\s*\{", text):
+    for m in re.finditer(r"static\s+(?:const\s+)?TSCharacterRange\s+(\w+)\s*\[\s*\]\s*=\s*\{", text):
         name = m.group(1)
         brace = text.find("{", m.end() - 1)
         end = find_balanced_braces(text, brace)
