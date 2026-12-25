@@ -1,0 +1,1519 @@
+/// Pure-Blood stateful external scanner for C# (`tree-sitter/tree-sitter-c-sharp` `v0.25.1`, 35 external tokens, `caps: []`).
+namespace bts_lang_c_sharp
+
+priv const TOK_OPT_SEMI: u16 = 0u16
+priv const TOK_INTERPOLATION_REGULAR_START: u16 = 1u16
+priv const TOK_INTERPOLATION_VERBATIM_START: u16 = 2u16
+priv const TOK_INTERPOLATION_RAW_START: u16 = 3u16
+priv const TOK_INTERPOLATION_START_QUOTE: u16 = 4u16
+priv const TOK_INTERPOLATION_END_QUOTE: u16 = 5u16
+priv const TOK_INTERPOLATION_OPEN_BRACE: u16 = 6u16
+priv const TOK_INTERPOLATION_CLOSE_BRACE: u16 = 7u16
+priv const TOK_INTERPOLATION_STRING_CONTENT: u16 = 8u16
+priv const TOK_RAW_STRING_START: u16 = 9u16
+priv const TOK_RAW_STRING_END: u16 = 10u16
+priv const TOK_RAW_STRING_CONTENT: u16 = 11u16
+priv const TOK_LAMBDA_PAREN_OPEN: u16 = 12u16
+priv const TOK_CONDITIONAL_MEMBER_QUESTION: u16 = 13u16
+priv const TOK_PREPROC_ELSE: u16 = 14u16
+priv const TOK_PREPROC_NEWLINE: u16 = 15u16
+priv const TOK_PREPROC_ARG: u16 = 16u16
+priv const TOK_PREPROC_TRAILING_TEXT: u16 = 17u16
+priv const TOK_PREPROC_PRAGMA_TEXT: u16 = 18u16
+priv const TOK_PREPROC_PRAGMA_WARNING_TEXT: u16 = 19u16
+priv const TOK_PREPROC_IF_NEWLINE: u16 = 20u16
+priv const TOK_PREPROC_ENDIF_NEWLINE: u16 = 21u16
+priv const TOK_SKIPPED_TEXT_HAZARD: u16 = 22u16
+priv const TOK_SKIPPED_TEXT_NEVER: u16 = 23u16
+priv const TOK_LESS_THAN: u16 = 24u16
+priv const TOK_DOCUMENTATION_COMMENT_TEXT: u16 = 25u16
+priv const TOK_DOCUMENTATION_COMMENT_CONTINUE: u16 = 26u16
+priv const TOK_DOCUMENTATION_COMMENT_END: u16 = 27u16
+priv const TOK_PREPROC_INVALID_TEXT: u16 = 28u16
+priv const TOK_PREPROC_UNEXPECTED_TEXT: u16 = 29u16
+priv const TOK_PREPROC_LINE_END: u16 = 30u16
+priv const TOK_TYPE_OPERAND_END: u16 = 31u16
+priv const TOK_DESTRUCTOR_IF: u16 = 32u16
+priv const TOK_DESTRUCTOR_ENDIF: u16 = 33u16
+priv const TOK_INTERPOLATION_FORMAT_TEXT: u16 = 34u16
+
+priv const STR_REGULAR: u8 = 1u8
+priv const STR_VERBATIM: u8 = 2u8
+priv const STR_RAW: u8 = 4u8
+
+@derive(Copy, std.Eq)
+priv struct Interpolation {
+    priv dollar_count: u8
+    priv open_brace_count: u8
+    priv quote_count: u8
+    priv string_type: u8
+    priv directive_depth: u8
+    priv directive_line_start: bool
+}
+
+priv fn interp_is_regular(it: Interpolation) -> bool { (it.string_type & STR_REGULAR) != 0u8 }
+priv fn interp_is_verbatim(it: Interpolation) -> bool { (it.string_type & STR_VERBATIM) != 0u8 }
+priv fn interp_is_raw(it: Interpolation) -> bool { (it.string_type & STR_RAW) != 0u8 }
+
+/// Stateful pure-Blood external scanner for C# (interpolated/verbatim/raw strings, preprocessor `#if`/`#else`, lambdas, generics).
+pub struct CSharpScanner {
+    priv quote_count: u8
+    priv if_depth: u8
+    priv interpolation_stack: Vec<Interpolation>
+}
+
+/// Construct a fresh `CSharpScanner` in start-of-file state.
+pub fn CSharpScanner.new() -> CSharpScanner {
+    CSharpScanner {
+        quote_count: 0u8,
+        if_depth: 0u8,
+        interpolation_stack: [],
+    }
+}
+
+priv fn cs_is_wspace(c: u32) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11u32 || c == 12u32
+}
+
+priv fn cs_is_alpha(c: u32) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+priv fn cs_is_digit(c: u32) -> bool {
+    c >= '0' && c <= '9'
+}
+
+priv fn cs_is_alnum(c: u32) -> bool {
+    cs_is_alpha(c) || cs_is_digit(c)
+}
+
+priv fn cs_is_id_start(c: u32) -> bool {
+    c == '_' || cs_is_alpha(c)
+}
+
+priv fn cs_is_id_continue(c: u32) -> bool {
+    c == '_' || cs_is_alnum(c)
+}
+
+priv fn cs_is_line_break(c: u32) -> bool {
+    c == '\n' || c == '\r' || c == 0x85u32 || c == 0x2028u32 || c == 0x2029u32
+}
+
+priv fn cs_is_line_space(c: u32) -> bool {
+    c == ' ' || c == '\t' || c == 11u32 || c == 12u32
+        || c == 0xA0u32 || c == 0x1680u32
+        || (c >= 0x2000u32 && c <= 0x200Au32)
+        || c == 0x202Fu32 || c == 0x205Fu32 || c == 0x3000u32
+}
+
+priv fn cs_is_member_access_space(c: u32) -> bool {
+    cs_is_line_space(c) || cs_is_line_break(c) || c == 0xFEFFu32
+}
+
+priv fn cs_skip_ws_and_comments(mut lexer: bts_runtime.ExtLexer, src: [u8]) {
+    while true {
+        let c = lexer.lookahead()
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            lexer.advance(src, false)
+        } else if c == '/' {
+            lexer.advance(src, false)
+            if lexer.lookahead() == '/' {
+                while lexer.lookahead() != 0u32 && lexer.lookahead() != '\n' {
+                    lexer.advance(src, false)
+                }
+            } else if lexer.lookahead() == '*' {
+                lexer.advance(src, false)
+                let prev: u32 = 0u32
+                while lexer.lookahead() != 0u32 && !(prev == '*' && lexer.lookahead() == '/') {
+                    prev = lexer.lookahead()
+                    lexer.advance(src, false)
+                }
+                if lexer.lookahead() == '/' {
+                    lexer.advance(src, false)
+                }
+            } else {
+                return
+            }
+        } else {
+            return
+        }
+    }
+}
+
+priv fn cs_consume_ident_into(mut lexer: bts_runtime.ExtLexer, src: [u8], mut buf: [u8; 16], max_len: u64) -> u64 {
+    let n: u64 = 0u64
+    while cs_is_id_continue(lexer.lookahead()) {
+        if n < max_len {
+            buf[n] = (lexer.lookahead() & 0xFFu32).to_u8()
+        }
+        n += 1u64
+        lexer.advance(src, false)
+    }
+    n
+}
+
+priv fn cs_buf_eq(buf: [u8; 16], n: u64, kw: str) -> bool {
+    if n != kw.len() || n > 16u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if buf[i] != kw.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// DirectiveLines hazard tracking
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct DirectiveLines {
+    priv depth: u32
+    priv line_start: bool
+}
+
+priv fn cs_directive_lines_step(
+    mut lexer: bts_runtime.ExtLexer,
+    src: [u8],
+    mut lines: DirectiveLines,
+    mut consumed: bool,
+) -> bool {
+    consumed = false
+    let c = lexer.lookahead()
+    if cs_is_line_break(c) {
+        lexer.advance(src, false)
+        lines.line_start = true
+        consumed = true
+        return false
+    }
+    if !lines.line_start {
+        return false
+    }
+    if cs_is_line_space(c) {
+        lexer.advance(src, false)
+        consumed = true
+        return false
+    }
+    lines.line_start = false
+    if c != '#' {
+        return false
+    }
+    lexer.advance(src, false)
+    while cs_is_line_space(lexer.lookahead()) {
+        lexer.advance(src, false)
+    }
+    let buf: [u8; 16] = [0u8; 16]
+    let n = cs_consume_ident_into(mut lexer, src, mut buf, 6u64)
+    consumed = true
+    if cs_buf_eq(buf, n, "if") {
+        lines.depth += 1u32
+    } else if cs_buf_eq(buf, n, "endif") {
+        if lines.depth == 0u32 {
+            return true
+        }
+        lines.depth -= 1u32
+    } else if cs_buf_eq(buf, n, "else") || cs_buf_eq(buf, n, "elif") {
+        if lines.depth == 0u32 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn cs_block_comment_hides_directive(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    let lines = DirectiveLines { depth: 0u32, line_start: false }
+    while !lexer.eof() {
+        let consumed = false
+        if cs_directive_lines_step(mut lexer, src, mut lines, mut consumed) {
+            return true
+        }
+        if consumed {
+            continue
+        }
+        if lexer.lookahead() == '*' {
+            lexer.advance(src, false)
+            if lexer.lookahead() == '/' {
+                return lines.depth > 0u32
+            }
+            continue
+        }
+        lexer.advance(src, false)
+    }
+    false
+}
+
+priv fn cs_verbatim_string_hides_directive(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    let lines = DirectiveLines { depth: 0u32, line_start: false }
+    while !lexer.eof() {
+        let consumed = false
+        if cs_directive_lines_step(mut lexer, src, mut lines, mut consumed) {
+            return true
+        }
+        if consumed {
+            continue
+        }
+        if lexer.lookahead() == '"' {
+            lexer.advance(src, false)
+            if lexer.lookahead() != '"' {
+                return lines.depth > 0u32
+            }
+        }
+        lexer.advance(src, false)
+    }
+    false
+}
+
+priv fn cs_raw_string_hides_directive(mut lexer: bts_runtime.ExtLexer, src: [u8], quotes: u8) -> bool {
+    let lines = DirectiveLines { depth: 0u32, line_start: false }
+    while !lexer.eof() {
+        let consumed = false
+        if cs_directive_lines_step(mut lexer, src, mut lines, mut consumed) {
+            return true
+        }
+        if consumed {
+            continue
+        }
+        if lexer.lookahead() == '"' {
+            let run: u32 = 0u32
+            while lexer.lookahead() == '"' {
+                lexer.advance(src, false)
+                run += 1u32
+            }
+            if run >= quotes.to_u32() {
+                return lines.depth > 0u32
+            }
+            continue
+        }
+        lexer.advance(src, false)
+    }
+    false
+}
+
+priv fn cs_scan_hazard_comment(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    lexer.advance(src, false)
+    if lexer.lookahead() != '*' {
+        return false
+    }
+    lexer.advance(src, false)
+    if !cs_block_comment_hides_directive(mut lexer, src) {
+        return false
+    }
+    lexer.mark_end()
+    lexer.set_result_symbol(TOK_SKIPPED_TEXT_HAZARD)
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Lambda paren scanning (C# 14)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, std.Eq)
+priv enum LambdaScanResult {
+    NoParen
+    FailedAfterParen
+    Success
+}
+
+priv fn cs_scan_lambda_paren_open(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> LambdaScanResult {
+    while cs_is_wspace(lexer.lookahead()) {
+        lexer.advance(src, true)
+    }
+    if lexer.lookahead() != '(' {
+        return .NoParen
+    }
+    lexer.advance(src, false)
+    lexer.mark_end()
+
+    let saw_hard_modifier = false
+    let expecting_element = true
+
+    while true {
+        cs_skip_ws_and_comments(mut lexer, src)
+        let c = lexer.lookahead()
+        if c == 0u32 {
+            return .FailedAfterParen
+        }
+        if c == ')' {
+            lexer.advance(src, false)
+            cs_skip_ws_and_comments(mut lexer, src)
+            if !saw_hard_modifier {
+                return .FailedAfterParen
+            }
+            if lexer.lookahead() != '=' {
+                return .FailedAfterParen
+            }
+            lexer.advance(src, false)
+            if lexer.lookahead() != '>' {
+                return .FailedAfterParen
+            }
+            lexer.set_result_symbol(TOK_LAMBDA_PAREN_OPEN)
+            return .Success
+        }
+        if !expecting_element {
+            if c != ',' {
+                return .FailedAfterParen
+            }
+            lexer.advance(src, false)
+            expecting_element = true
+            continue
+        }
+        let consumed_name = false
+        while !consumed_name {
+            cs_skip_ws_and_comments(mut lexer, src)
+            let verbatim = lexer.lookahead() == '@'
+            if verbatim {
+                lexer.advance(src, false)
+            }
+            if !cs_is_id_start(lexer.lookahead()) {
+                return .FailedAfterParen
+            }
+            let buf: [u8; 16] = [0u8; 16]
+            let n = cs_consume_ident_into(mut lexer, src, mut buf, 9u64)
+            if verbatim {
+                break
+            }
+            let is_hard = n <= 8u64 && (
+                cs_buf_eq(buf, n, "ref")
+                || cs_buf_eq(buf, n, "out")
+                || cs_buf_eq(buf, n, "in")
+                || cs_buf_eq(buf, n, "readonly")
+            )
+            let is_soft = n == 6u64 && cs_buf_eq(buf, n, "scoped")
+            if is_hard {
+                saw_hard_modifier = true
+            } else if !is_soft {
+                consumed_name = true
+            }
+        }
+        expecting_element = false
+    }
+    .FailedAfterParen
+}
+
+// ---------------------------------------------------------------------------
+// Generic `<` vs less-than disambiguation
+// ---------------------------------------------------------------------------
+
+priv fn cs_skip_member_access_trivia(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    while true {
+        while cs_is_member_access_space(lexer.lookahead()) {
+            lexer.advance(src, false)
+        }
+        if lexer.lookahead() != '/' {
+            return true
+        }
+        lexer.advance(src, false)
+        if lexer.lookahead() == '/' {
+            while !lexer.eof() && !cs_is_line_break(lexer.lookahead()) {
+                lexer.advance(src, false)
+            }
+        } else if lexer.lookahead() == '*' {
+            lexer.advance(src, false)
+            while true {
+                if lexer.lookahead() == 0u32 {
+                    return false
+                }
+                let c = lexer.lookahead()
+                lexer.advance(src, false)
+                if c == '*' && lexer.lookahead() == '/' {
+                    lexer.advance(src, false)
+                    break
+                }
+            }
+        } else {
+            return false
+        }
+    }
+    false
+}
+
+priv fn cs_type_arg_list_starts_pointer_type(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    while lexer.lookahead() == '*' {
+        lexer.advance(src, false)
+        if !cs_skip_member_access_trivia(mut lexer, src) {
+            return false
+        }
+    }
+    let la = lexer.lookahead()
+    if la == ')' || la == ',' || la == '>' || la == '[' {
+        return true
+    }
+    if la == '@' {
+        lexer.advance(src, false)
+    }
+    if !cs_is_id_start(lexer.lookahead()) {
+        return false
+    }
+    let word: [u8; 16] = [0u8; 16]
+    let _ = cs_consume_ident_into(mut lexer, src, mut word, 1u64)
+    if !cs_skip_member_access_trivia(mut lexer, src) {
+        return false
+    }
+    if lexer.lookahead() == ';' {
+        return true
+    }
+    if lexer.lookahead() != '=' {
+        return false
+    }
+    lexer.advance(src, false)
+    lexer.lookahead() != '='
+}
+
+priv fn cs_type_arg_list_ruled_out_by_next(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    if !cs_skip_member_access_trivia(mut lexer, src) || lexer.eof() {
+        return false
+    }
+    let c = lexer.lookahead()
+    match c {
+        '>' => {
+            lexer.advance(src, false)
+            lexer.lookahead() != '='
+        },
+        '!' => {
+            lexer.advance(src, false)
+            lexer.lookahead() != '='
+        },
+        '+' | '-' | '~' | '"' | '\'' => true,
+        '*' => !cs_type_arg_list_starts_pointer_type(mut lexer, src),
+        '$' | '@' => {
+            lexer.advance(src, false)
+            let nx = lexer.lookahead()
+            nx == '"' || nx == '$' || nx == '@'
+        },
+        _ => c >= '0' && c <= '9',
+    }
+}
+
+priv fn cs_type_arg_list_is_ruled_out(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    let angles: u32 = 1u32
+    let parens: u32 = 0u32
+    while true {
+        if !cs_skip_member_access_trivia(mut lexer, src) || lexer.eof() {
+            return false
+        }
+        let c = lexer.lookahead()
+        if cs_is_id_start(c) || c == '@' {
+            let word: [u8; 16] = [0u8; 16]
+            if c == '@' {
+                lexer.advance(src, false)
+            }
+            let n = cs_consume_ident_into(mut lexer, src, mut word, 8u64)
+            if c != '@' && cs_buf_eq(word, n, "delegate") {
+                return false
+            }
+            continue
+        }
+        if c == '<' {
+            angles += 1u32
+        } else if c == '>' {
+            lexer.advance(src, false)
+            if lexer.lookahead() == '=' {
+                return parens == 0u32
+            }
+            angles -= 1u32
+            if angles > 0u32 {
+                continue
+            }
+            return parens == 0u32 && cs_type_arg_list_ruled_out_by_next(mut lexer, src)
+        } else if c == '(' {
+            parens += 1u32
+        } else if c == ')' {
+            if parens == 0u32 {
+                return false
+            }
+            parens -= 1u32
+        } else if c == '[' {
+            while true {
+                lexer.advance(src, false)
+                if !cs_skip_member_access_trivia(mut lexer, src) || lexer.eof() {
+                    return false
+                }
+                if lexer.lookahead() != ',' {
+                    break
+                }
+            }
+            if lexer.lookahead() != ']' {
+                return true
+            }
+        } else if c == ':' {
+            lexer.advance(src, false)
+            if lexer.lookahead() != ':' {
+                return false
+            }
+        } else if c == ',' || c == '.' || c == '?' || c == '*' {
+            // Allowed inside type argument list.
+        } else {
+            return false
+        }
+        lexer.advance(src, false)
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Preprocessor directives
+// ---------------------------------------------------------------------------
+
+priv fn cs_read_directive_word(mut lexer: bts_runtime.ExtLexer, src: [u8], mut buf: [u8; 16], max_len: u64) -> u64 {
+    if lexer.lookahead() != '#' {
+        return 0u64
+    }
+    lexer.advance(src, false)
+    while cs_is_line_space(lexer.lookahead()) {
+        lexer.advance(src, false)
+    }
+    let n: u64 = 0u64
+    while lexer.lookahead() >= 'a' && lexer.lookahead() <= 'z' {
+        if n < max_len {
+            buf[n] = (lexer.lookahead() & 0xFFu32).to_u8()
+        }
+        n += 1u64
+        lexer.advance(src, false)
+    }
+    if cs_is_id_continue(lexer.lookahead()) {
+        return 0u64
+    }
+    n
+}
+
+priv fn cs_advance_line_break(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    if lexer.lookahead() == '\r' {
+        lexer.advance(src, false)
+        if lexer.lookahead() != '\n' {
+            return false
+        }
+    }
+    let lf = lexer.lookahead() == '\n'
+    lexer.advance(src, false)
+    lf
+}
+
+priv fn cs_mark_line_end(mut lexer: bts_runtime.ExtLexer, src: [u8]) {
+    lexer.mark_end()
+    if !lexer.eof() && cs_advance_line_break(mut lexer, src) {
+        lexer.mark_end()
+    }
+}
+
+priv fn cs_advance_line(mut lexer: bts_runtime.ExtLexer, src: [u8]) {
+    while !lexer.eof() && !cs_is_line_break(lexer.lookahead()) {
+        lexer.advance(src, false)
+    }
+    if !lexer.eof() {
+        let _ = cs_advance_line_break(mut lexer, src)
+    }
+}
+
+priv fn cs_scan_preproc_conditional(
+    mut lexer: bts_runtime.ExtLexer,
+    src: [u8],
+    valid: [u8],
+    in_if: bool,
+) -> i32 {
+    let saw_newline = false
+    let blanks: u32 = 0u32
+    while cs_is_line_space(lexer.lookahead()) || cs_is_line_break(lexer.lookahead()) {
+        if cs_is_line_break(lexer.lookahead()) {
+            saw_newline = true
+            blanks = 0u32
+        } else {
+            blanks += 1u32
+        }
+        lexer.advance(src, true)
+    }
+    if lexer.lookahead() != '#' {
+        return 0i32
+    }
+    if !saw_newline && lexer.get_column(src) != blanks {
+        return -1i32
+    }
+    lexer.mark_end()
+    let word: [u8; 16] = [0u8; 16]
+    let n = cs_read_directive_word(mut lexer, src, mut word, 8u64)
+    if !bts_runtime.ext_valid(valid, TOK_OPT_SEMI)
+        && bts_runtime.ext_valid(valid, TOK_DESTRUCTOR_IF)
+        && cs_buf_eq(word, n, "if")
+    {
+        lexer.set_result_symbol(TOK_DESTRUCTOR_IF)
+        return 1i32
+    }
+    if !bts_runtime.ext_valid(valid, TOK_OPT_SEMI)
+        && bts_runtime.ext_valid(valid, TOK_DESTRUCTOR_ENDIF)
+        && cs_buf_eq(word, n, "endif")
+    {
+        lexer.set_result_symbol(TOK_DESTRUCTOR_ENDIF)
+        return 1i32
+    }
+    if !in_if || (!cs_buf_eq(word, n, "elif") && !cs_buf_eq(word, n, "else")) {
+        return -1i32
+    }
+
+    cs_advance_line(mut lexer, src)
+    let depth: u32 = 0u32
+    while true {
+        lexer.mark_end()
+        if lexer.eof() {
+            break
+        }
+        while cs_is_line_space(lexer.lookahead()) {
+            lexer.advance(src, false)
+        }
+        if lexer.lookahead() == '#' {
+            let w2: [u8; 16] = [0u8; 16]
+            let n2 = cs_read_directive_word(mut lexer, src, mut w2, 8u64)
+            if cs_buf_eq(w2, n2, "if") {
+                depth += 1u32
+            } else if cs_buf_eq(w2, n2, "endif") {
+                if depth == 0u32 {
+                    break
+                }
+                depth -= 1u32
+            }
+        }
+        cs_advance_line(mut lexer, src)
+    }
+    lexer.set_result_symbol(TOK_PREPROC_ELSE)
+    1i32
+}
+
+priv fn cs_is_known_directive(word: [u8; 16], n: u64) -> bool {
+    cs_buf_eq(word, n, "if")
+        || cs_buf_eq(word, n, "endif")
+        || cs_buf_eq(word, n, "region")
+        || cs_buf_eq(word, n, "endregion")
+        || cs_buf_eq(word, n, "line")
+        || cs_buf_eq(word, n, "pragma")
+        || cs_buf_eq(word, n, "nullable")
+        || cs_buf_eq(word, n, "error")
+        || cs_buf_eq(word, n, "warning")
+        || cs_buf_eq(word, n, "define")
+        || cs_buf_eq(word, n, "undef")
+}
+
+priv fn cs_scan_preproc_invalid_text(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> i32 {
+    while cs_is_line_space(lexer.lookahead()) {
+        lexer.advance(src, true)
+    }
+    if lexer.eof() || cs_is_line_break(lexer.lookahead()) {
+        return 0i32
+    }
+    if lexer.lookahead() == ':' {
+        return -1i32
+    }
+    let word: [u8; 16] = [0u8; 16]
+    let n = cs_consume_ident_into(mut lexer, src, mut word, 10u64)
+    if cs_is_known_directive(word, n) {
+        return -1i32
+    }
+    if n == 0u64 {
+        lexer.advance(src, false)
+    }
+    lexer.mark_end()
+    while !lexer.eof() && !cs_is_line_break(lexer.lookahead()) {
+        let blank = cs_is_wspace(lexer.lookahead())
+        lexer.advance(src, false)
+        if !blank {
+            lexer.mark_end()
+        }
+    }
+    lexer.set_result_symbol(TOK_PREPROC_INVALID_TEXT)
+    1i32
+}
+
+priv fn cs_scan_preproc_arg(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    while !lexer.eof() && cs_is_wspace(lexer.lookahead()) && !cs_is_line_break(lexer.lookahead()) {
+        lexer.advance(src, true)
+    }
+    if lexer.eof() || cs_is_line_break(lexer.lookahead()) {
+        return false
+    }
+    if lexer.lookahead() == '/' {
+        lexer.advance(src, false)
+        if lexer.lookahead() == '/' {
+            return false
+        }
+    } else {
+        lexer.advance(src, false)
+    }
+    lexer.mark_end()
+    while !lexer.eof() && !cs_is_line_break(lexer.lookahead()) {
+        let blank = cs_is_wspace(lexer.lookahead())
+        lexer.advance(src, false)
+        if !blank {
+            lexer.mark_end()
+        }
+    }
+    true
+}
+
+priv fn cs_scan_pragma_text(mut lexer: bts_runtime.ExtLexer, src: [u8], kw_mode: u8) -> bool {
+    // kw_mode: 0 = none, 1 = {"warning", "checksum"}, 2 = {"disable", "restore"}
+    while !lexer.eof() && cs_is_wspace(lexer.lookahead()) && !cs_is_line_break(lexer.lookahead()) {
+        lexer.advance(src, true)
+    }
+    if lexer.eof() || cs_is_line_break(lexer.lookahead()) {
+        return false
+    }
+    let first = lexer.lookahead()
+    if first == '/' {
+        lexer.advance(src, false)
+        if lexer.lookahead() == '/' {
+            return false
+        }
+    } else if cs_is_id_continue(first) || first == '@' {
+        if kw_mode == 0u8 {
+            return false
+        }
+        let word: [u8; 16] = [0u8; 16]
+        let length: u64 = 0u64
+        let may_be_keyword = first != '@'
+        while cs_is_id_continue(lexer.lookahead()) || (length == 0u64 && lexer.lookahead() == '@') {
+            if lexer.lookahead() > 0x7Fu32 || length + 1u64 >= 16u64 {
+                may_be_keyword = false
+            } else if may_be_keyword {
+                word[length] = lexer.lookahead().to_u8()
+            }
+            length += 1u64
+            lexer.advance(src, false)
+        }
+        if may_be_keyword {
+            if kw_mode == 1u8 && (cs_buf_eq(word, length, "warning") || cs_buf_eq(word, length, "checksum")) {
+                return false
+            }
+            if kw_mode == 2u8 && (cs_buf_eq(word, length, "disable") || cs_buf_eq(word, length, "restore")) {
+                return false
+            }
+        }
+    } else if first == ',' && kw_mode == 0u8 {
+        return false
+    } else {
+        lexer.advance(src, false)
+    }
+    lexer.mark_end()
+
+    while !lexer.eof() && !cs_is_line_break(lexer.lookahead()) {
+        if lexer.lookahead() == '/' {
+            lexer.advance(src, false)
+            if lexer.lookahead() == '/' {
+                break
+            }
+            lexer.mark_end()
+            continue
+        }
+        let blank = cs_is_wspace(lexer.lookahead())
+        lexer.advance(src, false)
+        if !blank {
+            lexer.mark_end()
+        }
+    }
+    true
+}
+
+priv fn cs_scan_interp_format_text(mut lexer: bts_runtime.ExtLexer, src: [u8], interp: Interpolation) -> bool {
+    let found = false
+    while !lexer.eof() && lexer.lookahead() != '}' {
+        if interp_is_regular(interp) && cs_is_line_break(lexer.lookahead()) {
+            break
+        }
+        let c = lexer.lookahead()
+        if c == '"' && !interp_is_verbatim(interp) {
+            break
+        }
+        lexer.advance(src, false)
+        if c == '"' {
+            if lexer.lookahead() != '"' {
+                break
+            }
+            lexer.advance(src, false)
+        } else if c == '\\' && interp_is_regular(interp) {
+            if lexer.lookahead() == '"' || lexer.lookahead() == '\\' {
+                lexer.advance(src, false)
+            }
+        }
+        lexer.mark_end()
+        found = true
+    }
+    lexer.set_result_symbol(TOK_INTERPOLATION_FORMAT_TEXT)
+    found
+}
+
+impl bts_runtime.ExternalScanner for CSharpScanner {
+    fn reset(mut s: CSharpScanner) {
+        s.quote_count = 0u8
+        s.if_depth = 0u8
+        s.interpolation_stack.clear()
+    }
+
+    fn serialize(s: CSharpScanner, mut buf: Vec<u8>) {
+        buf.clear()
+        let count = s.interpolation_stack.len()
+        if count > 255u64 || count * 6u64 + 3u64 > 65535u64 {
+            return
+        }
+        buf.push(s.quote_count)
+        buf.push(s.if_depth)
+        buf.push(count.to_u8())
+        let i: u64 = 0u64
+        while i < count {
+            let it = s.interpolation_stack[i]
+            buf.push(it.dollar_count)
+            buf.push(it.open_brace_count)
+            buf.push(it.quote_count)
+            buf.push(it.string_type)
+            buf.push(it.directive_depth)
+            buf.push(if it.directive_line_start { 1u8 } else { 0u8 })
+            i += 1u64
+        }
+    }
+
+    fn deserialize(mut s: CSharpScanner, bytes: [u8]) {
+        s.quote_count = 0u8
+        s.if_depth = 0u8
+        s.interpolation_stack.clear()
+        if bytes.len() < 3u64 {
+            return
+        }
+        s.quote_count = bytes[0u64]
+        s.if_depth = bytes[1u64]
+        let count = bytes[2u64].to_u64()
+        let pos: u64 = 3u64
+        let i: u64 = 0u64
+        while i < count && pos + 6u64 <= bytes.len() {
+            s.interpolation_stack.push(Interpolation {
+                dollar_count: bytes[pos],
+                open_brace_count: bytes[pos + 1u64],
+                quote_count: bytes[pos + 2u64],
+                string_type: bytes[pos + 3u64],
+                directive_depth: bytes[pos + 4u64],
+                directive_line_start: bytes[pos + 5u64] != 0u8,
+            })
+            pos += 6u64
+            i += 1u64
+        }
+    }
+
+    fn scan(mut s: CSharpScanner, valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+        let brace_advanced: u8 = 0u8
+        let quote_count: u8 = 0u8
+        let did_advance = false
+
+        let error_recovery = bts_runtime.ext_valid(valid_symbols, TOK_OPT_SEMI)
+            && bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_REGULAR_START)
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_DOCUMENTATION_COMMENT_END) && !error_recovery {
+            if bts_runtime.ext_valid(valid_symbols, TOK_DOCUMENTATION_COMMENT_TEXT)
+                && !lexer.eof()
+                && !cs_is_line_break(lexer.lookahead())
+            {
+                while !lexer.eof() && !cs_is_line_break(lexer.lookahead()) {
+                    lexer.advance(src, false)
+                }
+                lexer.mark_end()
+                lexer.set_result_symbol(TOK_DOCUMENTATION_COMMENT_TEXT)
+                return true
+            }
+            lexer.set_result_symbol(TOK_DOCUMENTATION_COMMENT_END)
+            if lexer.eof() {
+                return true
+            }
+            cs_mark_line_end(mut lexer, src)
+            while cs_is_line_space(lexer.lookahead()) || lexer.lookahead() == 0xFEFFu32 {
+                lexer.advance(src, false)
+            }
+            for _ in 0u32..3u32 {
+                if lexer.lookahead() != '/' {
+                    return true
+                }
+                lexer.advance(src, false)
+            }
+            if lexer.lookahead() != '/' {
+                lexer.set_result_symbol(TOK_DOCUMENTATION_COMMENT_CONTINUE)
+            }
+            return true
+        }
+
+        let in_string = bts_runtime.ext_valid(valid_symbols, TOK_RAW_STRING_END)
+            || bts_runtime.ext_valid(valid_symbols, TOK_RAW_STRING_CONTENT)
+            || bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_START_QUOTE)
+            || bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_END_QUOTE)
+            || bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_OPEN_BRACE)
+            || bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_CLOSE_BRACE)
+            || bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_STRING_CONTENT)
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_FORMAT_TEXT)
+            && !error_recovery
+            && s.interpolation_stack.len() > 0u64
+        {
+            let top = s.interpolation_stack[s.interpolation_stack.len() - 1u64]
+            if cs_scan_interp_format_text(mut lexer, src, top) {
+                return true
+            }
+            if lexer.lookahead() != '}' {
+                return false
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_INVALID_TEXT) && !error_recovery {
+            let found = cs_scan_preproc_invalid_text(mut lexer, src)
+            if found != 0i32 {
+                return found > 0i32
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_LINE_END) && !error_recovery {
+            while cs_is_line_space(lexer.lookahead()) {
+                lexer.advance(src, true)
+            }
+            if lexer.eof() || cs_is_line_break(lexer.lookahead()) {
+                lexer.mark_end()
+                lexer.set_result_symbol(TOK_PREPROC_LINE_END)
+                return true
+            }
+        }
+
+        let newline_valid = bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_NEWLINE)
+            || bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_IF_NEWLINE)
+            || bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_ENDIF_NEWLINE)
+        if newline_valid && !error_recovery {
+            while cs_is_line_space(lexer.lookahead()) {
+                lexer.advance(src, true)
+            }
+            if cs_is_line_break(lexer.lookahead()) || lexer.eof() {
+                cs_mark_line_end(mut lexer, src)
+                if bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_IF_NEWLINE) {
+                    if s.if_depth < 255u8 { s.if_depth += 1u8 }
+                    lexer.set_result_symbol(TOK_PREPROC_IF_NEWLINE)
+                } else if bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_ENDIF_NEWLINE) {
+                    if s.if_depth > 0u8 && s.if_depth < 255u8 { s.if_depth -= 1u8 }
+                    lexer.set_result_symbol(TOK_PREPROC_ENDIF_NEWLINE)
+                } else {
+                    lexer.set_result_symbol(TOK_PREPROC_NEWLINE)
+                }
+                return true
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_UNEXPECTED_TEXT)
+                && !lexer.eof()
+                && !cs_is_line_break(lexer.lookahead())
+            {
+                let c = lexer.lookahead()
+                let may_continue = bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_IF_NEWLINE)
+                    && (c == '&' || c == '|' || c == '=' || c == '!' || c == ')')
+                if !may_continue {
+                    lexer.advance(src, false)
+                    if c == '/' && lexer.lookahead() == '/' {
+                        return false
+                    }
+                    lexer.mark_end()
+                    while !lexer.eof() && !cs_is_line_break(lexer.lookahead()) {
+                        let blank = cs_is_wspace(lexer.lookahead())
+                        lexer.advance(src, false)
+                        if !blank {
+                            lexer.mark_end()
+                        }
+                    }
+                    lexer.set_result_symbol(TOK_PREPROC_UNEXPECTED_TEXT)
+                    return true
+                }
+            }
+            if !bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_ARG)
+                && !bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_TRAILING_TEXT)
+                && !bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_PRAGMA_TEXT)
+                && !bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_PRAGMA_WARNING_TEXT)
+            {
+                return false
+            }
+        }
+
+        let in_if = s.if_depth > 0u8
+        let can_start_if = bts_runtime.ext_valid(valid_symbols, TOK_DESTRUCTOR_IF) && !error_recovery
+        if (in_if || can_start_if)
+            && bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_ELSE)
+            && (error_recovery
+                || (!in_string
+                    && !bts_runtime.ext_valid(valid_symbols, TOK_OPT_SEMI)
+                    && !bts_runtime.ext_valid(valid_symbols, TOK_SKIPPED_TEXT_NEVER)))
+        {
+            let found = cs_scan_preproc_conditional(mut lexer, src, valid_symbols, in_if)
+            if found > 0i32 { return true }
+            if found < 0i32 { return false }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_LAMBDA_PAREN_OPEN) {
+            match cs_scan_lambda_paren_open(mut lexer, src) {
+                .Success => return true,
+                .FailedAfterParen => return false,
+                .NoParen => {},
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_LESS_THAN)
+            && !bts_runtime.ext_valid(valid_symbols, TOK_TYPE_OPERAND_END)
+            && !error_recovery
+            && !bts_runtime.ext_valid(valid_symbols, TOK_OPT_SEMI)
+        {
+            if !in_string {
+                while cs_is_member_access_space(lexer.lookahead()) {
+                    lexer.advance(src, true)
+                }
+            }
+            if lexer.lookahead() == '<' {
+                lexer.advance(src, false)
+                if lexer.lookahead() == '<' || lexer.lookahead() == '=' {
+                    return false
+                }
+                lexer.mark_end()
+                if !cs_type_arg_list_is_ruled_out(mut lexer, src) {
+                    return false
+                }
+                lexer.set_result_symbol(TOK_LESS_THAN)
+                return true
+            }
+        }
+
+        if error_recovery {
+            return false
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_ARG) {
+            lexer.set_result_symbol(TOK_PREPROC_ARG)
+            return cs_scan_preproc_arg(mut lexer, src)
+        }
+        if bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_PRAGMA_TEXT) {
+            lexer.set_result_symbol(TOK_PREPROC_PRAGMA_TEXT)
+            return cs_scan_pragma_text(mut lexer, src, 1u8)
+        }
+        if bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_PRAGMA_WARNING_TEXT) {
+            lexer.set_result_symbol(TOK_PREPROC_PRAGMA_WARNING_TEXT)
+            return cs_scan_pragma_text(mut lexer, src, 2u8)
+        }
+        if bts_runtime.ext_valid(valid_symbols, TOK_PREPROC_TRAILING_TEXT) {
+            lexer.set_result_symbol(TOK_PREPROC_TRAILING_TEXT)
+            return cs_scan_pragma_text(mut lexer, src, 0u8)
+        }
+
+        if s.if_depth > 0u8
+            && !in_string
+            && !bts_runtime.ext_valid(valid_symbols, TOK_OPT_SEMI)
+            && !bts_runtime.ext_valid(valid_symbols, TOK_SKIPPED_TEXT_NEVER)
+        {
+            while cs_is_wspace(lexer.lookahead()) || cs_is_line_break(lexer.lookahead()) {
+                lexer.advance(src, true)
+            }
+            if lexer.lookahead() == '/' {
+                return cs_scan_hazard_comment(mut lexer, src)
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_CONDITIONAL_MEMBER_QUESTION) {
+            while cs_is_member_access_space(lexer.lookahead()) {
+                lexer.advance(src, true)
+            }
+            if lexer.lookahead() == '?' {
+                lexer.advance(src, false)
+                lexer.mark_end()
+                if !cs_skip_member_access_trivia(mut lexer, src) {
+                    return false
+                }
+                if lexer.lookahead() == '.' {
+                    lexer.advance(src, false)
+                    if lexer.lookahead() < '0' || lexer.lookahead() > '9' {
+                        lexer.set_result_symbol(TOK_CONDITIONAL_MEMBER_QUESTION)
+                        return true
+                    }
+                }
+                return false
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_OPT_SEMI) {
+            lexer.set_result_symbol(TOK_OPT_SEMI)
+            if lexer.lookahead() == ';' {
+                lexer.advance(src, false)
+            }
+            return true
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_RAW_STRING_START) {
+            while cs_is_wspace(lexer.lookahead()) {
+                lexer.advance(src, true)
+            }
+            if lexer.lookahead() == '"' {
+                while lexer.lookahead() == '"' {
+                    lexer.advance(src, false)
+                    if quote_count < 255u8 { quote_count += 1u8 }
+                }
+                if quote_count >= 3u8 {
+                    lexer.mark_end()
+                    if s.if_depth > 0u8 && cs_raw_string_hides_directive(mut lexer, src, quote_count) {
+                        lexer.set_result_symbol(TOK_SKIPPED_TEXT_HAZARD)
+                        return true
+                    }
+                    lexer.set_result_symbol(TOK_RAW_STRING_START)
+                    s.quote_count = quote_count
+                    return true
+                }
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_RAW_STRING_END) && lexer.lookahead() == '"' {
+            while lexer.lookahead() == '"' {
+                lexer.advance(src, false)
+                if quote_count < 255u8 { quote_count += 1u8 }
+            }
+            if quote_count == s.quote_count {
+                lexer.set_result_symbol(TOK_RAW_STRING_END)
+                s.quote_count = 0u8
+                return true
+            }
+            did_advance = quote_count > 0u8
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_RAW_STRING_CONTENT) {
+            while lexer.lookahead() != 0u32 {
+                if lexer.lookahead() == '"' {
+                    lexer.mark_end()
+                    quote_count = 0u8
+                    while lexer.lookahead() == '"' {
+                        lexer.advance(src, false)
+                        if quote_count < 255u8 { quote_count += 1u8 }
+                    }
+                    if quote_count == s.quote_count {
+                        lexer.set_result_symbol(TOK_RAW_STRING_CONTENT)
+                        return true
+                    }
+                }
+                lexer.advance(src, false)
+                did_advance = true
+            }
+            lexer.mark_end()
+            lexer.set_result_symbol(TOK_RAW_STRING_CONTENT)
+            return true
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_REGULAR_START)
+            || bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_VERBATIM_START)
+            || bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_RAW_START)
+        {
+            while cs_is_wspace(lexer.lookahead()) {
+                lexer.advance(src, true)
+            }
+            let dollar_advanced: u8 = 0u8
+            let is_verbatim = false
+            if lexer.lookahead() == '@' {
+                is_verbatim = true
+                lexer.advance(src, false)
+            }
+            while lexer.lookahead() == '$' && quote_count == 0u8 {
+                lexer.advance(src, false)
+                if dollar_advanced < 255u8 { dollar_advanced += 1u8 }
+            }
+            if dollar_advanced > 0u8 && (lexer.lookahead() == '"' || lexer.lookahead() == '@') {
+                lexer.set_result_symbol(TOK_INTERPOLATION_REGULAR_START)
+                let interp = Interpolation {
+                    dollar_count: dollar_advanced,
+                    open_brace_count: 0u8,
+                    quote_count: 0u8,
+                    string_type: 0u8,
+                    directive_depth: 0u8,
+                    directive_line_start: false,
+                }
+                if is_verbatim || lexer.lookahead() == '@' {
+                    if lexer.lookahead() == '@' {
+                        lexer.advance(src, false)
+                        is_verbatim = true
+                    }
+                    lexer.set_result_symbol(TOK_INTERPOLATION_VERBATIM_START)
+                    interp.string_type = STR_VERBATIM
+                }
+                lexer.mark_end()
+                lexer.advance(src, false)
+                if lexer.lookahead() == '"' && !is_verbatim {
+                    lexer.advance(src, false)
+                    if lexer.lookahead() == '"' {
+                        lexer.set_result_symbol(TOK_INTERPOLATION_RAW_START)
+                        interp.string_type = interp.string_type | STR_RAW
+                        s.interpolation_stack.push(interp)
+                    } else {
+                        interp.string_type = interp.string_type | STR_REGULAR
+                        s.interpolation_stack.push(interp)
+                    }
+                } else {
+                    interp.string_type = interp.string_type | STR_REGULAR
+                    s.interpolation_stack.push(interp)
+                }
+                return true
+            }
+            if is_verbatim && dollar_advanced == 0u8 && lexer.lookahead() == '"' {
+                lexer.advance(src, false)
+                if s.if_depth == 0u8 || !cs_verbatim_string_hides_directive(mut lexer, src) {
+                    return false
+                }
+                lexer.mark_end()
+                lexer.set_result_symbol(TOK_SKIPPED_TEXT_HAZARD)
+                return true
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_START_QUOTE)
+            && s.interpolation_stack.len() > 0u64
+        {
+            let idx = s.interpolation_stack.len() - 1u64
+            let cur = s.interpolation_stack[idx]
+            if interp_is_verbatim(cur) || interp_is_regular(cur) {
+                if lexer.lookahead() == '"' {
+                    lexer.advance(src, false)
+                    if cur.quote_count < 255u8 { cur.quote_count += 1u8 }
+                }
+            } else {
+                while lexer.lookahead() == '"' {
+                    lexer.advance(src, false)
+                    if cur.quote_count < 255u8 { cur.quote_count += 1u8 }
+                }
+            }
+            s.interpolation_stack[idx] = cur
+            lexer.set_result_symbol(TOK_INTERPOLATION_START_QUOTE)
+            return cur.quote_count > 0u8
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_END_QUOTE)
+            && s.interpolation_stack.len() > 0u64
+        {
+            let idx = s.interpolation_stack.len() - 1u64
+            let cur = s.interpolation_stack[idx]
+            if lexer.lookahead() == '"'
+                && cur.directive_depth > 0u8
+                && s.if_depth > 0u8
+                && (interp_is_raw(cur) || interp_is_verbatim(cur))
+            {
+                lexer.advance(src, false)
+                lexer.mark_end()
+                lexer.set_result_symbol(TOK_SKIPPED_TEXT_HAZARD)
+                return true
+            }
+            if interp_is_raw(cur) {
+                while lexer.lookahead() == '"' {
+                    lexer.advance(src, false)
+                    if quote_count < 255u8 { quote_count += 1u8 }
+                }
+                if quote_count == cur.quote_count {
+                    lexer.set_result_symbol(TOK_INTERPOLATION_END_QUOTE)
+                    s.interpolation_stack.truncate(idx)
+                    return true
+                }
+                did_advance = quote_count > 0u8
+            } else if lexer.lookahead() == '"' {
+                lexer.advance(src, false)
+                if !interp_is_verbatim(cur) || lexer.lookahead() != '"' {
+                    lexer.set_result_symbol(TOK_INTERPOLATION_END_QUOTE)
+                    s.interpolation_stack.truncate(idx)
+                    return true
+                }
+                lexer.advance(src, false)
+                did_advance = true
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_OPEN_BRACE)
+            && s.interpolation_stack.len() > 0u64
+            && !did_advance
+        {
+            let idx = s.interpolation_stack.len() - 1u64
+            let cur = s.interpolation_stack[idx]
+            if interp_is_raw(cur) && lexer.lookahead() == '{' {
+                let run: u8 = 0u8
+                while lexer.lookahead() == '{' {
+                    lexer.advance(src, false)
+                    if run < 255u8 { run += 1u8 }
+                    if run == 1u8 { lexer.mark_end() }
+                }
+                if run == cur.dollar_count {
+                    lexer.mark_end()
+                    cur.open_brace_count = run
+                    cur.directive_line_start = false
+                    s.interpolation_stack[idx] = cur
+                    lexer.set_result_symbol(TOK_INTERPOLATION_OPEN_BRACE)
+                    return true
+                }
+                if !bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_STRING_CONTENT) {
+                    return false
+                }
+                if run > cur.dollar_count {
+                    lexer.set_result_symbol(TOK_INTERPOLATION_STRING_CONTENT)
+                    return true
+                }
+                did_advance = true
+            }
+            while !did_advance && lexer.lookahead() == '{' && brace_advanced < cur.dollar_count {
+                lexer.advance(src, false)
+                brace_advanced += 1u8
+            }
+            if brace_advanced > 0u8 && brace_advanced == cur.dollar_count && lexer.lookahead() != '{' {
+                cur.open_brace_count = brace_advanced
+                cur.directive_line_start = false
+                s.interpolation_stack[idx] = cur
+                lexer.set_result_symbol(TOK_INTERPOLATION_OPEN_BRACE)
+                return true
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_CLOSE_BRACE)
+            && s.interpolation_stack.len() > 0u64
+            && !did_advance
+        {
+            let close_braces: u8 = 0u8
+            let idx = s.interpolation_stack.len() - 1u64
+            let cur = s.interpolation_stack[idx]
+            while cs_is_wspace(lexer.lookahead()) {
+                lexer.advance(src, false)
+            }
+            if lexer.lookahead() == '/' {
+                if s.if_depth == 0u8 {
+                    return false
+                }
+                return cs_scan_hazard_comment(mut lexer, src)
+            }
+            while lexer.lookahead() == '}' {
+                lexer.advance(src, false)
+                if close_braces < 255u8 { close_braces += 1u8 }
+                if close_braces == cur.open_brace_count {
+                    cur.open_brace_count = 0u8
+                    s.interpolation_stack[idx] = cur
+                    lexer.set_result_symbol(TOK_INTERPOLATION_CLOSE_BRACE)
+                    return true
+                }
+            }
+            return false
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_INTERPOLATION_STRING_CONTENT)
+            && s.interpolation_stack.len() > 0u64
+        {
+            lexer.set_result_symbol(TOK_INTERPOLATION_STRING_CONTENT)
+            let idx = s.interpolation_stack.len() - 1u64
+            let cur = s.interpolation_stack[idx]
+            let multiline = interp_is_raw(cur) || interp_is_verbatim(cur)
+            let lines = DirectiveLines {
+                depth: cur.directive_depth.to_u32(),
+                line_start: cur.directive_line_start,
+            }
+
+            while lexer.lookahead() != 0u32 {
+                if multiline && s.if_depth > 0u8 {
+                    let consumed = false
+                    let ends_branch = cs_directive_lines_step(mut lexer, src, mut lines, mut consumed)
+                    cur.directive_depth = if lines.depth > 255u32 { 255u8 } else { lines.depth.to_u8() }
+                    cur.directive_line_start = lines.line_start
+                    s.interpolation_stack[idx] = cur
+                    if ends_branch {
+                        lexer.mark_end()
+                        lexer.set_result_symbol(TOK_SKIPPED_TEXT_HAZARD)
+                        return true
+                    }
+                    if consumed {
+                        brace_advanced = 0u8
+                        did_advance = true
+                        continue
+                    }
+                }
+
+                if interp_is_raw(cur) {
+                    if lexer.lookahead() == '"' {
+                        lexer.mark_end()
+                        lexer.advance(src, false)
+                        if lexer.lookahead() == '"' {
+                            lexer.advance(src, false)
+                            let quote_adv: u8 = 2u8
+                            while lexer.lookahead() == '"' {
+                                if quote_adv < 255u8 { quote_adv += 1u8 }
+                                lexer.advance(src, false)
+                            }
+                            if quote_adv == cur.quote_count {
+                                return did_advance
+                            }
+                        }
+                    }
+                    if lexer.lookahead() == '{' {
+                        lexer.mark_end()
+                        let run: u8 = 0u8
+                        while lexer.lookahead() == '{' {
+                            lexer.advance(src, false)
+                            if run < 255u8 { run += 1u8 }
+                        }
+                        if run >= cur.dollar_count {
+                            return did_advance
+                        }
+                        did_advance = true
+                        continue
+                    }
+                } else if interp_is_verbatim(cur) {
+                    if lexer.lookahead() == '"' {
+                        lexer.mark_end()
+                        lexer.advance(src, false)
+                        if lexer.lookahead() == '"' {
+                            lexer.advance(src, false)
+                            continue
+                        }
+                        return did_advance
+                    }
+                    if lexer.lookahead() == '{' {
+                        lexer.mark_end()
+                        while lexer.lookahead() == '{' && brace_advanced < cur.open_brace_count {
+                            lexer.advance(src, false)
+                            brace_advanced += 1u8
+                        }
+                        if brace_advanced == cur.open_brace_count
+                            && (brace_advanced == 0u8 || lexer.lookahead() != '{')
+                        {
+                            return did_advance
+                        }
+                        if lexer.lookahead() == '{' {
+                            lexer.advance(src, false)
+                            brace_advanced = 0u8
+                            did_advance = true
+                            continue
+                        }
+                    }
+                } else if interp_is_regular(cur) {
+                    let c = lexer.lookahead()
+                    if c == '\\' || c == '\n' || c == '"' {
+                        lexer.mark_end()
+                        return did_advance
+                    }
+                    if c == '{' {
+                        lexer.mark_end()
+                        while lexer.lookahead() == '{' && brace_advanced < cur.open_brace_count {
+                            lexer.advance(src, false)
+                            brace_advanced += 1u8
+                        }
+                        if brace_advanced == cur.open_brace_count
+                            && (brace_advanced == 0u8 || lexer.lookahead() != '{')
+                        {
+                            return did_advance
+                        }
+                        if lexer.lookahead() == '{' {
+                            lexer.advance(src, false)
+                            brace_advanced = 0u8
+                            did_advance = true
+                            continue
+                        }
+                    }
+                }
+
+                if lexer.lookahead() != '{' {
+                    brace_advanced = 0u8
+                }
+                lexer.advance(src, false)
+                did_advance = true
+            }
+
+            lexer.mark_end()
+            return did_advance
+        }
+
+        false
+    }
+}

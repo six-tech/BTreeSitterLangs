@@ -1,0 +1,81 @@
+/// Bundled MIT `highlights.scm` and authored MIT `folds.scm` queries for Bash (`tree-sitter/tree-sitter-bash` `v0.25.1`).
+namespace bts_lang_bash
+
+/// Upstream MIT `highlights.scm` query for Bash.
+pub const HIGHLIGHTS_SCM: str = r###"[
+  (string)
+  (raw_string)
+  (heredoc_body)
+  (heredoc_start)
+] @string
+
+(command_name) @function
+
+(variable_name) @property
+
+[
+  "case"
+  "do"
+  "done"
+  "elif"
+  "else"
+  "esac"
+  "export"
+  "fi"
+  "for"
+  "function"
+  "if"
+  "in"
+  "select"
+  "then"
+  "unset"
+  "until"
+  "while"
+] @keyword
+
+(comment) @comment
+
+(function_definition name: (word) @function)
+
+(file_descriptor) @number
+
+[
+  (command_substitution)
+  (process_substitution)
+  (expansion)
+]@embedded
+
+[
+  "$"
+  "&&"
+  ">"
+  ">>"
+  "<"
+  "|"
+] @operator
+
+(
+  (command (_) @constant)
+  (#match? @constant "^-")
+)
+"###
+
+/// Authored MIT `folds.scm` query for Bash.
+pub const FOLDS_SCM: str = r###"[
+  (function_definition)
+  (compound_statement)
+  (subshell)
+  (if_statement)
+  (elif_clause)
+  (else_clause)
+  (for_statement)
+  (c_style_for_statement)
+  (while_statement)
+  (do_group)
+  (case_statement)
+  (case_item)
+  (heredoc_body)
+  (array)
+  (command_substitution)
+] @fold
+"###

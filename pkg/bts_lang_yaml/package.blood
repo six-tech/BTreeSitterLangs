@@ -1,0 +1,11 @@
+/// Pure-Blood Tree-sitter YAML grammar & stateful external scanner (`caps: []`).
+Package {
+    name: "bts_lang_yaml"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "bts_runtime" }
+        Dep { name: "bts_core" }
+    ]
+}

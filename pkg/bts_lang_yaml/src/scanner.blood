@@ -1,0 +1,1621 @@
+/// Pure-Blood stateful external scanner for YAML (`tree-sitter-grammars/tree-sitter-yaml` `v0.7.2`, 113 external tokens, core schema, `caps: []`).
+namespace bts_lang_yaml
+
+priv const TOK_END_OF_FILE: u16 = 0u16
+priv const TOK_S_DIR_YML_BGN: u16 = 1u16
+priv const TOK_R_DIR_YML_VER: u16 = 2u16
+priv const TOK_S_DIR_TAG_BGN: u16 = 3u16
+priv const TOK_R_DIR_TAG_HDL: u16 = 4u16
+priv const TOK_R_DIR_TAG_PFX: u16 = 5u16
+priv const TOK_S_DIR_RSV_BGN: u16 = 6u16
+priv const TOK_R_DIR_RSV_PRM: u16 = 7u16
+priv const TOK_S_DRS_END: u16 = 8u16
+priv const TOK_S_DOC_END: u16 = 9u16
+priv const TOK_R_BLK_SEQ_BGN: u16 = 10u16
+priv const TOK_BR_BLK_SEQ_BGN: u16 = 11u16
+priv const TOK_B_BLK_SEQ_BGN: u16 = 12u16
+priv const TOK_R_BLK_KEY_BGN: u16 = 13u16
+priv const TOK_BR_BLK_KEY_BGN: u16 = 14u16
+priv const TOK_B_BLK_KEY_BGN: u16 = 15u16
+priv const TOK_R_BLK_VAL_BGN: u16 = 16u16
+priv const TOK_BR_BLK_VAL_BGN: u16 = 17u16
+priv const TOK_B_BLK_VAL_BGN: u16 = 18u16
+priv const TOK_R_BLK_IMP_BGN: u16 = 19u16
+priv const TOK_R_BLK_LIT_BGN: u16 = 20u16
+priv const TOK_BR_BLK_LIT_BGN: u16 = 21u16
+priv const TOK_R_BLK_FLD_BGN: u16 = 22u16
+priv const TOK_BR_BLK_FLD_BGN: u16 = 23u16
+priv const TOK_BR_BLK_STR_CTN: u16 = 24u16
+priv const TOK_R_FLW_SEQ_BGN: u16 = 25u16
+priv const TOK_BR_FLW_SEQ_BGN: u16 = 26u16
+priv const TOK_B_FLW_SEQ_BGN: u16 = 27u16
+priv const TOK_R_FLW_SEQ_END: u16 = 28u16
+priv const TOK_BR_FLW_SEQ_END: u16 = 29u16
+priv const TOK_B_FLW_SEQ_END: u16 = 30u16
+priv const TOK_R_FLW_MAP_BGN: u16 = 31u16
+priv const TOK_BR_FLW_MAP_BGN: u16 = 32u16
+priv const TOK_B_FLW_MAP_BGN: u16 = 33u16
+priv const TOK_R_FLW_MAP_END: u16 = 34u16
+priv const TOK_BR_FLW_MAP_END: u16 = 35u16
+priv const TOK_B_FLW_MAP_END: u16 = 36u16
+priv const TOK_R_FLW_SEP_BGN: u16 = 37u16
+priv const TOK_BR_FLW_SEP_BGN: u16 = 38u16
+priv const TOK_R_FLW_KEY_BGN: u16 = 39u16
+priv const TOK_BR_FLW_KEY_BGN: u16 = 40u16
+priv const TOK_R_FLW_JSV_BGN: u16 = 41u16
+priv const TOK_BR_FLW_JSV_BGN: u16 = 42u16
+priv const TOK_R_FLW_NJV_BGN: u16 = 43u16
+priv const TOK_BR_FLW_NJV_BGN: u16 = 44u16
+priv const TOK_R_DQT_STR_BGN: u16 = 45u16
+priv const TOK_BR_DQT_STR_BGN: u16 = 46u16
+priv const TOK_B_DQT_STR_BGN: u16 = 47u16
+priv const TOK_R_DQT_STR_CTN: u16 = 48u16
+priv const TOK_BR_DQT_STR_CTN: u16 = 49u16
+priv const TOK_R_DQT_ESC_NWL: u16 = 50u16
+priv const TOK_BR_DQT_ESC_NWL: u16 = 51u16
+priv const TOK_R_DQT_ESC_SEQ: u16 = 52u16
+priv const TOK_BR_DQT_ESC_SEQ: u16 = 53u16
+priv const TOK_R_DQT_STR_END: u16 = 54u16
+priv const TOK_BR_DQT_STR_END: u16 = 55u16
+priv const TOK_R_SQT_STR_BGN: u16 = 56u16
+priv const TOK_BR_SQT_STR_BGN: u16 = 57u16
+priv const TOK_B_SQT_STR_BGN: u16 = 58u16
+priv const TOK_R_SQT_STR_CTN: u16 = 59u16
+priv const TOK_BR_SQT_STR_CTN: u16 = 60u16
+priv const TOK_R_SQT_ESC_SQT: u16 = 61u16
+priv const TOK_BR_SQT_ESC_SQT: u16 = 62u16
+priv const TOK_R_SQT_STR_END: u16 = 63u16
+priv const TOK_BR_SQT_STR_END: u16 = 64u16
+
+priv const TOK_R_SGL_PLN_NUL_BLK: u16 = 65u16
+priv const TOK_BR_SGL_PLN_NUL_BLK: u16 = 66u16
+priv const TOK_B_SGL_PLN_NUL_BLK: u16 = 67u16
+priv const TOK_R_SGL_PLN_NUL_FLW: u16 = 68u16
+priv const TOK_BR_SGL_PLN_NUL_FLW: u16 = 69u16
+priv const TOK_R_SGL_PLN_BOL_BLK: u16 = 70u16
+priv const TOK_BR_SGL_PLN_BOL_BLK: u16 = 71u16
+priv const TOK_B_SGL_PLN_BOL_BLK: u16 = 72u16
+priv const TOK_R_SGL_PLN_BOL_FLW: u16 = 73u16
+priv const TOK_BR_SGL_PLN_BOL_FLW: u16 = 74u16
+priv const TOK_R_SGL_PLN_INT_BLK: u16 = 75u16
+priv const TOK_BR_SGL_PLN_INT_BLK: u16 = 76u16
+priv const TOK_B_SGL_PLN_INT_BLK: u16 = 77u16
+priv const TOK_R_SGL_PLN_INT_FLW: u16 = 78u16
+priv const TOK_BR_SGL_PLN_INT_FLW: u16 = 79u16
+priv const TOK_R_SGL_PLN_FLT_BLK: u16 = 80u16
+priv const TOK_BR_SGL_PLN_FLT_BLK: u16 = 81u16
+priv const TOK_B_SGL_PLN_FLT_BLK: u16 = 82u16
+priv const TOK_R_SGL_PLN_FLT_FLW: u16 = 83u16
+priv const TOK_BR_SGL_PLN_FLT_FLW: u16 = 84u16
+priv const TOK_R_SGL_PLN_STR_BLK: u16 = 90u16
+priv const TOK_BR_SGL_PLN_STR_BLK: u16 = 91u16
+priv const TOK_B_SGL_PLN_STR_BLK: u16 = 92u16
+priv const TOK_R_SGL_PLN_STR_FLW: u16 = 93u16
+priv const TOK_BR_SGL_PLN_STR_FLW: u16 = 94u16
+
+priv const TOK_R_MTL_PLN_STR_BLK: u16 = 95u16
+priv const TOK_BR_MTL_PLN_STR_BLK: u16 = 96u16
+priv const TOK_R_MTL_PLN_STR_FLW: u16 = 97u16
+priv const TOK_BR_MTL_PLN_STR_FLW: u16 = 98u16
+
+priv const TOK_R_TAG: u16 = 99u16
+priv const TOK_BR_TAG: u16 = 100u16
+priv const TOK_B_TAG: u16 = 101u16
+priv const TOK_R_ACR_BGN: u16 = 102u16
+priv const TOK_BR_ACR_BGN: u16 = 103u16
+priv const TOK_B_ACR_BGN: u16 = 104u16
+priv const TOK_R_ACR_CTN: u16 = 105u16
+priv const TOK_R_ALS_BGN: u16 = 106u16
+priv const TOK_BR_ALS_BGN: u16 = 107u16
+priv const TOK_B_ALS_BGN: u16 = 108u16
+priv const TOK_R_ALS_CTN: u16 = 109u16
+
+priv const TOK_BL: u16 = 110u16
+priv const TOK_COMMENT: u16 = 111u16
+priv const TOK_ERR_REC: u16 = 112u16
+
+priv const SCN_SUCC: i8 = 1i8
+priv const SCN_STOP: i8 = 0i8
+priv const SCN_FAIL: i8 = -1i8
+
+priv const IND_ROT: i16 = 114i16 // 'r'
+priv const IND_MAP: i16 = 109i16 // 'm'
+priv const IND_SEQ: i16 = 113i16 // 'q'
+priv const IND_STR: i16 = 115i16 // 's'
+
+priv const SCH_STT_FRZ: i8 = -1i8
+priv const MAX_SERIALIZED_BYTES: u64 = 65535u64
+
+@derive(Copy, std.Eq)
+priv enum ResultSchema {
+    Str
+    Int
+    Null
+    Bool
+    Float
+}
+
+/// Stateful pure-Blood external scanner for YAML (full indentation stack, block scalars, flow indicators, core schema).
+pub struct YamlScanner {
+    priv row: i16
+    priv col: i16
+    priv blk_imp_row: i16
+    priv blk_imp_col: i16
+    priv blk_imp_tab: i16
+    priv ind_typ_stk: Vec<i16>
+    priv ind_len_stk: Vec<i16>
+    priv end_row: i16
+    priv end_col: i16
+    priv cur_row: i16
+    priv cur_col: i16
+    priv cur_chr: u32
+    priv sch_stt: i8
+    priv rlt_sch: ResultSchema
+}
+
+/// Construct a fresh `YamlScanner` in start-of-file state.
+pub fn YamlScanner.new() -> YamlScanner {
+    YamlScanner {
+        row: 0i16,
+        col: 0i16,
+        blk_imp_row: -1i16,
+        blk_imp_col: -1i16,
+        blk_imp_tab: 0i16,
+        ind_typ_stk: [IND_ROT],
+        ind_len_stk: [-1i16],
+        end_row: 0i16,
+        end_col: 0i16,
+        cur_row: 0i16,
+        cur_col: 0i16,
+        cur_chr: 0u32,
+        sch_stt: 0i8,
+        rlt_sch: .Str,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Core schema DFA (`schema.core.c`)
+// ---------------------------------------------------------------------------
+
+priv fn yaml_adv_sch_stt(sch_stt: i8, cur_chr: u32, mut rlt_sch: ResultSchema) -> i8 {
+    match sch_stt {
+        -1i8 => {
+            if cur_chr != '\r' && cur_chr != '\n' && cur_chr != ' ' && cur_chr != 0u32 {
+                rlt_sch = .Str
+            }
+            return SCH_STT_FRZ
+        },
+        0i8 => {
+            if cur_chr == '.' { rlt_sch = .Str; return 6i8 }
+            if cur_chr == '0' { rlt_sch = .Int; return 37i8 }
+            if cur_chr == 'F' { rlt_sch = .Str; return 2i8 }
+            if cur_chr == 'N' { rlt_sch = .Str; return 16i8 }
+            if cur_chr == 'T' { rlt_sch = .Str; return 13i8 }
+            if cur_chr == 'f' { rlt_sch = .Str; return 17i8 }
+            if cur_chr == 'n' { rlt_sch = .Str; return 29i8 }
+            if cur_chr == 't' { rlt_sch = .Str; return 26i8 }
+            if cur_chr == '~' { rlt_sch = .Null; return 35i8 }
+            if cur_chr == '+' || cur_chr == '-' { rlt_sch = .Str; return 1i8 }
+            if cur_chr >= '1' && cur_chr <= '9' { rlt_sch = .Int; return 38i8 }
+        },
+        1i8 => {
+            if cur_chr == '.' { rlt_sch = .Str; return 7i8 }
+            if cur_chr >= '0' && cur_chr <= '9' { rlt_sch = .Int; return 38i8 }
+        },
+        2i8 => {
+            if cur_chr == 'A' { rlt_sch = .Str; return 9i8 }
+            if cur_chr == 'a' { rlt_sch = .Str; return 22i8 }
+        },
+        3i8 => {
+            if cur_chr == 'A' || cur_chr == 'a' { rlt_sch = .Str; return 12i8 }
+        },
+        4i8 => {
+            if cur_chr == 'E' { rlt_sch = .Bool; return 36i8 }
+        },
+        5i8 => {
+            if cur_chr == 'F' { rlt_sch = .Float; return 41i8 }
+        },
+        6i8 => {
+            if cur_chr == 'I' { rlt_sch = .Str; return 11i8 }
+            if cur_chr == 'N' { rlt_sch = .Str; return 3i8 }
+            if cur_chr == 'i' { rlt_sch = .Str; return 24i8 }
+            if cur_chr == 'n' { rlt_sch = .Str; return 18i8 }
+            if cur_chr >= '0' && cur_chr <= '9' { rlt_sch = .Float; return 42i8 }
+        },
+        7i8 => {
+            if cur_chr == 'I' { rlt_sch = .Str; return 11i8 }
+            if cur_chr == 'i' { rlt_sch = .Str; return 24i8 }
+            if cur_chr >= '0' && cur_chr <= '9' { rlt_sch = .Float; return 42i8 }
+        },
+        8i8 => { if cur_chr == 'L' { rlt_sch = .Null; return 35i8 } },
+        9i8 => { if cur_chr == 'L' { rlt_sch = .Str; return 14i8 } },
+        10i8 => { if cur_chr == 'L' { rlt_sch = .Str; return 8i8 } },
+        11i8 => {
+            if cur_chr == 'N' { rlt_sch = .Str; return 5i8 }
+            if cur_chr == 'n' { rlt_sch = .Str; return 20i8 }
+        },
+        12i8 => { if cur_chr == 'N' { rlt_sch = .Float; return 41i8 } },
+        13i8 => {
+            if cur_chr == 'R' { rlt_sch = .Str; return 15i8 }
+            if cur_chr == 'r' { rlt_sch = .Str; return 28i8 }
+        },
+        14i8 => { if cur_chr == 'S' { rlt_sch = .Str; return 4i8 } },
+        15i8 => { if cur_chr == 'U' { rlt_sch = .Str; return 4i8 } },
+        16i8 => {
+            if cur_chr == 'U' { rlt_sch = .Str; return 10i8 }
+            if cur_chr == 'u' { rlt_sch = .Str; return 23i8 }
+        },
+        17i8 => { if cur_chr == 'a' { rlt_sch = .Str; return 22i8 } },
+        18i8 => { if cur_chr == 'a' { rlt_sch = .Str; return 25i8 } },
+        19i8 => { if cur_chr == 'e' { rlt_sch = .Bool; return 36i8 } },
+        20i8 => { if cur_chr == 'f' { rlt_sch = .Float; return 41i8 } },
+        21i8 => { if cur_chr == 'l' { rlt_sch = .Null; return 35i8 } },
+        22i8 => { if cur_chr == 'l' { rlt_sch = .Str; return 27i8 } },
+        23i8 => { if cur_chr == 'l' { rlt_sch = .Str; return 21i8 } },
+        24i8 => { if cur_chr == 'n' { rlt_sch = .Str; return 20i8 } },
+        25i8 => { if cur_chr == 'n' { rlt_sch = .Float; return 41i8 } },
+        26i8 => { if cur_chr == 'r' { rlt_sch = .Str; return 28i8 } },
+        27i8 => { if cur_chr == 's' { rlt_sch = .Str; return 19i8 } },
+        28i8 => { if cur_chr == 'u' { rlt_sch = .Str; return 19i8 } },
+        29i8 => { if cur_chr == 'u' { rlt_sch = .Str; return 23i8 } },
+        30i8 => {
+            if cur_chr == '+' || cur_chr == '-' { rlt_sch = .Str; return 32i8 }
+            if cur_chr >= '0' && cur_chr <= '9' { rlt_sch = .Float; return 43i8 }
+        },
+        31i8 => { if cur_chr >= '0' && cur_chr <= '7' { rlt_sch = .Int; return 39i8 } },
+        32i8 => { if cur_chr >= '0' && cur_chr <= '9' { rlt_sch = .Float; return 43i8 } },
+        33i8 => {
+            if (cur_chr >= '0' && cur_chr <= '9')
+                || (cur_chr >= 'A' && cur_chr <= 'F')
+                || (cur_chr >= 'a' && cur_chr <= 'f')
+            {
+                rlt_sch = .Int
+                return 40i8
+            }
+        },
+        35i8 => { rlt_sch = .Null },
+        36i8 => { rlt_sch = .Bool },
+        37i8 => {
+            rlt_sch = .Int
+            if cur_chr == '.' { rlt_sch = .Float; return 42i8 }
+            if cur_chr == 'o' { rlt_sch = .Str; return 31i8 }
+            if cur_chr == 'x' { rlt_sch = .Str; return 33i8 }
+            if cur_chr == 'E' || cur_chr == 'e' { rlt_sch = .Str; return 30i8 }
+            if cur_chr >= '0' && cur_chr <= '9' { rlt_sch = .Int; return 38i8 }
+        },
+        38i8 => {
+            rlt_sch = .Int
+            if cur_chr == '.' { rlt_sch = .Float; return 42i8 }
+            if cur_chr == 'E' || cur_chr == 'e' { rlt_sch = .Str; return 30i8 }
+            if cur_chr >= '0' && cur_chr <= '9' { rlt_sch = .Int; return 38i8 }
+        },
+        39i8 => {
+            rlt_sch = .Int
+            if cur_chr >= '0' && cur_chr <= '7' { rlt_sch = .Int; return 39i8 }
+        },
+        40i8 => {
+            rlt_sch = .Int
+            if (cur_chr >= '0' && cur_chr <= '9')
+                || (cur_chr >= 'A' && cur_chr <= 'F')
+                || (cur_chr >= 'a' && cur_chr <= 'f')
+            {
+                rlt_sch = .Int
+                return 40i8
+            }
+        },
+        41i8 => { rlt_sch = .Float },
+        42i8 => {
+            rlt_sch = .Float
+            if cur_chr == 'E' || cur_chr == 'e' { rlt_sch = .Str; return 30i8 }
+            if cur_chr >= '0' && cur_chr <= '9' { rlt_sch = .Float; return 42i8 }
+        },
+        43i8 => {
+            rlt_sch = .Float
+            if cur_chr >= '0' && cur_chr <= '9' { rlt_sch = .Float; return 43i8 }
+        },
+        _ => {
+            rlt_sch = .Str
+            return SCH_STT_FRZ
+        },
+    }
+    if cur_chr != '\r' && cur_chr != '\n' && cur_chr != ' ' && cur_chr != 0u32 {
+        rlt_sch = .Str
+    }
+    SCH_STT_FRZ
+}
+
+// ---------------------------------------------------------------------------
+// Lexer cursor & character predicates
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+priv fn yaml_inc_i16(v: i16) -> i16 {
+    v + 1i16
+}
+
+@overflow(wrap)
+priv fn yaml_add_i16(a: i16, b: i16) -> i16 {
+    a + b
+}
+
+@overflow(wrap)
+priv fn yaml_sub_i16(a: i16, b: i16) -> i16 {
+    a - b
+}
+
+priv fn yaml_adv(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) {
+    s.cur_col = yaml_inc_i16(s.cur_col)
+    s.cur_chr = lexer.lookahead()
+    lexer.advance(src, false)
+}
+
+priv fn yaml_adv_nwl(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) {
+    s.cur_row = yaml_inc_i16(s.cur_row)
+    s.cur_col = 0i16
+    s.cur_chr = lexer.lookahead()
+    lexer.advance(src, false)
+}
+
+priv fn yaml_skp(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) {
+    s.cur_col = yaml_inc_i16(s.cur_col)
+    s.cur_chr = lexer.lookahead()
+    lexer.advance(src, true)
+}
+
+priv fn yaml_skp_nwl(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) {
+    s.cur_row = yaml_inc_i16(s.cur_row)
+    s.cur_col = 0i16
+    s.cur_chr = lexer.lookahead()
+    lexer.advance(src, true)
+}
+
+priv fn yaml_mrk_end(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer) {
+    s.end_row = s.cur_row
+    s.end_col = s.cur_col
+    lexer.mark_end()
+}
+
+priv fn yaml_init(mut s: YamlScanner) {
+    s.cur_row = s.row
+    s.cur_col = s.col
+    s.cur_chr = 0u32
+    s.sch_stt = 0i8
+    s.rlt_sch = .Str
+}
+
+priv fn yaml_flush(mut s: YamlScanner) {
+    s.row = s.end_row
+    s.col = s.end_col
+}
+
+priv fn yaml_ret_sym(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, sym: u16) -> bool {
+    yaml_flush(mut s)
+    lexer.set_result_symbol(sym)
+    true
+}
+
+priv fn yaml_pop_ind(mut s: YamlScanner) -> bool {
+    if s.ind_typ_stk.len() <= 1u64 {
+        return false
+    }
+    let next_len = s.ind_typ_stk.len() - 1u64
+    s.ind_len_stk.truncate(next_len)
+    s.ind_typ_stk.truncate(next_len)
+    true
+}
+
+priv fn yaml_push_ind(mut s: YamlScanner, typ: i16, len: i16) {
+    s.ind_len_stk.push(len)
+    s.ind_typ_stk.push(typ)
+}
+
+priv fn yaml_may_upd_imp_col(mut s: YamlScanner, bgn_row: i16, bgn_col: i16, has_tab_ind: bool) {
+    if s.blk_imp_row != bgn_row {
+        s.blk_imp_row = bgn_row
+        s.blk_imp_col = bgn_col
+        s.blk_imp_tab = if has_tab_ind { 1i16 } else { 0i16 }
+    }
+}
+
+priv fn yaml_is_wsp(c: u32) -> bool { c == ' ' || c == '\t' }
+priv fn yaml_is_nwl(c: u32) -> bool { c == '\r' || c == '\n' }
+priv fn yaml_is_wht(c: u32) -> bool { yaml_is_wsp(c) || yaml_is_nwl(c) || c == 0u32 }
+priv fn yaml_is_dec_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+priv fn yaml_is_hex_digit(c: u32) -> bool {
+    yaml_is_dec_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+priv fn yaml_is_word_char(c: u32) -> bool {
+    c == '-' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+priv fn yaml_is_nb_json(c: u32) -> bool { c == 0x09u32 || (c >= 0x20u32 && c <= 0x10FFFFu32) }
+priv fn yaml_is_nb_double_char(c: u32) -> bool { yaml_is_nb_json(c) && c != '\\' && c != '"' }
+priv fn yaml_is_nb_single_char(c: u32) -> bool { yaml_is_nb_json(c) && c != '\'' }
+
+priv fn yaml_is_ns_char(c: u32) -> bool {
+    (c >= 0x21u32 && c <= 0x7Eu32)
+        || c == 0x85u32
+        || (c >= 0xA0u32 && c <= 0xD7FFu32)
+        || (c >= 0xE000u32 && c <= 0xFEFEu32)
+        || (c >= 0xFF00u32 && c <= 0xFFFDu32)
+        || (c >= 0x10000u32 && c <= 0x10FFFFu32)
+}
+
+priv fn yaml_is_c_indicator(c: u32) -> bool {
+    match c {
+        '-' | '?' | ':' | ',' | '[' | ']' | '{' | '}' | '#' | '&' | '*' | '!' | '|' | '>' | '\'' | '"' | '%' | '@' | '`' => true,
+        _ => false,
+    }
+}
+
+priv fn yaml_is_flow_indicator(c: u32) -> bool {
+    c == ',' || c == '[' || c == ']' || c == '{' || c == '}'
+}
+
+priv fn yaml_is_plain_safe(c: u32, in_blk: bool) -> bool {
+    if in_blk { yaml_is_ns_char(c) } else { yaml_is_ns_char(c) && !yaml_is_flow_indicator(c) }
+}
+
+priv fn yaml_is_ns_uri_char(c: u32) -> bool {
+    yaml_is_word_char(c)
+        || c == '#' || c == ';' || c == '/' || c == '?' || c == ':' || c == '@' || c == '&'
+        || c == '=' || c == '+' || c == '$' || c == ',' || c == '_' || c == '.' || c == '!'
+        || c == '~' || c == '*' || c == '\'' || c == '(' || c == ')' || c == '[' || c == ']'
+}
+
+priv fn yaml_is_ns_tag_char(c: u32) -> bool {
+    yaml_is_word_char(c)
+        || c == '#' || c == ';' || c == '/' || c == '?' || c == ':' || c == '@' || c == '&'
+        || c == '=' || c == '+' || c == '$' || c == '_' || c == '.' || c == '~' || c == '*'
+        || c == '\'' || c == '(' || c == ')'
+}
+
+priv fn yaml_is_ns_anchor_char(c: u32) -> bool {
+    yaml_is_ns_char(c) && !yaml_is_flow_indicator(c)
+}
+
+priv fn yaml_sgl_pln_sym(sch: ResultSchema, pos: u8, in_blk: bool) -> u16 {
+    // pos: 0=R, 1=BR, 2=B
+    if in_blk {
+        match sch {
+            .Null => if pos == 0u8 { TOK_R_SGL_PLN_NUL_BLK } else if pos == 1u8 { TOK_BR_SGL_PLN_NUL_BLK } else { TOK_B_SGL_PLN_NUL_BLK },
+            .Bool => if pos == 0u8 { TOK_R_SGL_PLN_BOL_BLK } else if pos == 1u8 { TOK_BR_SGL_PLN_BOL_BLK } else { TOK_B_SGL_PLN_BOL_BLK },
+            .Int => if pos == 0u8 { TOK_R_SGL_PLN_INT_BLK } else if pos == 1u8 { TOK_BR_SGL_PLN_INT_BLK } else { TOK_B_SGL_PLN_INT_BLK },
+            .Float => if pos == 0u8 { TOK_R_SGL_PLN_FLT_BLK } else if pos == 1u8 { TOK_BR_SGL_PLN_FLT_BLK } else { TOK_B_SGL_PLN_FLT_BLK },
+            .Str => if pos == 0u8 { TOK_R_SGL_PLN_STR_BLK } else if pos == 1u8 { TOK_BR_SGL_PLN_STR_BLK } else { TOK_B_SGL_PLN_STR_BLK },
+        }
+    } else {
+        match sch {
+            .Null => if pos == 0u8 { TOK_R_SGL_PLN_NUL_FLW } else { TOK_BR_SGL_PLN_NUL_FLW },
+            .Bool => if pos == 0u8 { TOK_R_SGL_PLN_BOL_FLW } else { TOK_BR_SGL_PLN_BOL_FLW },
+            .Int => if pos == 0u8 { TOK_R_SGL_PLN_INT_FLW } else { TOK_BR_SGL_PLN_INT_FLW },
+            .Float => if pos == 0u8 { TOK_R_SGL_PLN_FLT_FLW } else { TOK_BR_SGL_PLN_FLT_FLW },
+            .Str => if pos == 0u8 { TOK_R_SGL_PLN_STR_FLW } else { TOK_BR_SGL_PLN_STR_FLW },
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sub-scanners
+// ---------------------------------------------------------------------------
+
+priv fn yaml_scn_uri_esc(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> i8 {
+    if lexer.lookahead() != '%' {
+        return SCN_STOP
+    }
+    yaml_mrk_end(mut s, mut lexer)
+    yaml_adv(mut s, mut lexer, src)
+    if !yaml_is_hex_digit(lexer.lookahead()) {
+        return SCN_FAIL
+    }
+    yaml_adv(mut s, mut lexer, src)
+    if !yaml_is_hex_digit(lexer.lookahead()) {
+        return SCN_FAIL
+    }
+    yaml_adv(mut s, mut lexer, src)
+    SCN_SUCC
+}
+
+priv fn yaml_scn_ns_uri_char(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> i8 {
+    if yaml_is_ns_uri_char(lexer.lookahead()) {
+        yaml_adv(mut s, mut lexer, src)
+        return SCN_SUCC
+    }
+    yaml_scn_uri_esc(mut s, mut lexer, src)
+}
+
+priv fn yaml_scn_ns_tag_char(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> i8 {
+    if yaml_is_ns_tag_char(lexer.lookahead()) {
+        yaml_adv(mut s, mut lexer, src)
+        return SCN_SUCC
+    }
+    yaml_scn_uri_esc(mut s, mut lexer, src)
+}
+
+priv fn yaml_scn_dir_bgn(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    yaml_adv(mut s, mut lexer, src)
+    if lexer.lookahead() == 'Y' {
+        yaml_adv(mut s, mut lexer, src)
+        if lexer.lookahead() == 'A' {
+            yaml_adv(mut s, mut lexer, src)
+            if lexer.lookahead() == 'M' {
+                yaml_adv(mut s, mut lexer, src)
+                if lexer.lookahead() == 'L' {
+                    yaml_adv(mut s, mut lexer, src)
+                    if yaml_is_wht(lexer.lookahead()) {
+                        yaml_mrk_end(mut s, mut lexer)
+                        return yaml_ret_sym(mut s, mut lexer, TOK_S_DIR_YML_BGN)
+                    }
+                }
+            }
+        }
+    } else if lexer.lookahead() == 'T' {
+        yaml_adv(mut s, mut lexer, src)
+        if lexer.lookahead() == 'A' {
+            yaml_adv(mut s, mut lexer, src)
+            if lexer.lookahead() == 'G' {
+                yaml_adv(mut s, mut lexer, src)
+                if yaml_is_wht(lexer.lookahead()) {
+                    yaml_mrk_end(mut s, mut lexer)
+                    return yaml_ret_sym(mut s, mut lexer, TOK_S_DIR_TAG_BGN)
+                }
+            }
+        }
+    }
+    while yaml_is_ns_char(lexer.lookahead()) {
+        yaml_adv(mut s, mut lexer, src)
+    }
+    if s.cur_col > 1i16 && yaml_is_wht(lexer.lookahead()) {
+        yaml_mrk_end(mut s, mut lexer)
+        return yaml_ret_sym(mut s, mut lexer, TOK_S_DIR_RSV_BGN)
+    }
+    false
+}
+
+priv fn yaml_scn_dir_yml_ver(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8], sym: u16) -> bool {
+    let n1: u32 = 0u32
+    let n2: u32 = 0u32
+    while yaml_is_dec_digit(lexer.lookahead()) {
+        yaml_adv(mut s, mut lexer, src)
+        n1 += 1u32
+    }
+    if lexer.lookahead() != '.' {
+        return false
+    }
+    yaml_adv(mut s, mut lexer, src)
+    while yaml_is_dec_digit(lexer.lookahead()) {
+        yaml_adv(mut s, mut lexer, src)
+        n2 += 1u32
+    }
+    if n1 == 0u32 || n2 == 0u32 {
+        return false
+    }
+    yaml_mrk_end(mut s, mut lexer)
+    yaml_ret_sym(mut s, mut lexer, sym)
+}
+
+priv fn yaml_scn_tag_hdl_tal(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    if lexer.lookahead() == '!' {
+        yaml_adv(mut s, mut lexer, src)
+        return true
+    }
+    let n: u32 = 0u32
+    while yaml_is_word_char(lexer.lookahead()) {
+        yaml_adv(mut s, mut lexer, src)
+        n += 1u32
+    }
+    if n == 0u32 {
+        return true
+    }
+    if lexer.lookahead() == '!' {
+        yaml_adv(mut s, mut lexer, src)
+        return true
+    }
+    false
+}
+
+priv fn yaml_scn_dir_tag_hdl(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8], sym: u16) -> bool {
+    if lexer.lookahead() == '!' {
+        yaml_adv(mut s, mut lexer, src)
+        if yaml_scn_tag_hdl_tal(mut s, mut lexer, src) {
+            yaml_mrk_end(mut s, mut lexer)
+            return yaml_ret_sym(mut s, mut lexer, sym)
+        }
+    }
+    false
+}
+
+priv fn yaml_scn_dir_tag_pfx(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8], sym: u16) -> bool {
+    if lexer.lookahead() == '!' {
+        yaml_adv(mut s, mut lexer, src)
+    } else if yaml_scn_ns_tag_char(mut s, mut lexer, src) != SCN_SUCC {
+        return false
+    }
+    while true {
+        let r = yaml_scn_ns_uri_char(mut s, mut lexer, src)
+        if r == SCN_STOP {
+            yaml_mrk_end(mut s, mut lexer)
+            return yaml_ret_sym(mut s, mut lexer, sym)
+        } else if r == SCN_FAIL {
+            return yaml_ret_sym(mut s, mut lexer, sym)
+        }
+    }
+    false
+}
+
+priv fn yaml_scn_dir_rsv_prm(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8], sym: u16) -> bool {
+    if !yaml_is_ns_char(lexer.lookahead()) {
+        return false
+    }
+    yaml_adv(mut s, mut lexer, src)
+    while yaml_is_ns_char(lexer.lookahead()) {
+        yaml_adv(mut s, mut lexer, src)
+    }
+    yaml_mrk_end(mut s, mut lexer)
+    yaml_ret_sym(mut s, mut lexer, sym)
+}
+
+priv fn yaml_scn_tag(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8], sym: u16) -> bool {
+    if lexer.lookahead() != '!' {
+        return false
+    }
+    yaml_adv(mut s, mut lexer, src)
+    if yaml_is_wht(lexer.lookahead()) {
+        yaml_mrk_end(mut s, mut lexer)
+        return yaml_ret_sym(mut s, mut lexer, sym)
+    }
+    if lexer.lookahead() == '<' {
+        yaml_adv(mut s, mut lexer, src)
+        if yaml_scn_ns_uri_char(mut s, mut lexer, src) != SCN_SUCC {
+            return false
+        }
+        while true {
+            let r = yaml_scn_ns_uri_char(mut s, mut lexer, src)
+            if r == SCN_STOP {
+                if lexer.lookahead() == '>' {
+                    yaml_adv(mut s, mut lexer, src)
+                    yaml_mrk_end(mut s, mut lexer)
+                    return yaml_ret_sym(mut s, mut lexer, sym)
+                }
+                return false
+            } else if r == SCN_FAIL {
+                return false
+            }
+        }
+    } else {
+        if yaml_scn_tag_hdl_tal(mut s, mut lexer, src) && yaml_scn_ns_tag_char(mut s, mut lexer, src) != SCN_SUCC {
+            return false
+        }
+        while true {
+            let r = yaml_scn_ns_tag_char(mut s, mut lexer, src)
+            if r == SCN_STOP {
+                yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, sym)
+            } else if r == SCN_FAIL {
+                return yaml_ret_sym(mut s, mut lexer, sym)
+            }
+        }
+    }
+    false
+}
+
+priv fn yaml_scn_acr_bgn(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8], sym: u16) -> bool {
+    if lexer.lookahead() != '&' {
+        return false
+    }
+    yaml_adv(mut s, mut lexer, src)
+    if !yaml_is_ns_anchor_char(lexer.lookahead()) {
+        return false
+    }
+    yaml_mrk_end(mut s, mut lexer)
+    yaml_ret_sym(mut s, mut lexer, sym)
+}
+
+priv fn yaml_scn_acr_ctn(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8], sym: u16) -> bool {
+    while yaml_is_ns_anchor_char(lexer.lookahead()) {
+        yaml_adv(mut s, mut lexer, src)
+    }
+    yaml_mrk_end(mut s, mut lexer)
+    yaml_ret_sym(mut s, mut lexer, sym)
+}
+
+priv fn yaml_scn_als_bgn(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8], sym: u16) -> bool {
+    if lexer.lookahead() != '*' {
+        return false
+    }
+    yaml_adv(mut s, mut lexer, src)
+    if !yaml_is_ns_anchor_char(lexer.lookahead()) {
+        return false
+    }
+    yaml_mrk_end(mut s, mut lexer)
+    yaml_ret_sym(mut s, mut lexer, sym)
+}
+
+priv fn yaml_scn_als_ctn(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8], sym: u16) -> bool {
+    while yaml_is_ns_anchor_char(lexer.lookahead()) {
+        yaml_adv(mut s, mut lexer, src)
+    }
+    yaml_mrk_end(mut s, mut lexer)
+    yaml_ret_sym(mut s, mut lexer, sym)
+}
+
+priv fn yaml_scn_dqt_esc_seq(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8], sym: u16) -> bool {
+    let la = lexer.lookahead()
+    match la {
+        '0' | 'a' | 'b' | 't' | '\t' | 'n' | 'v' | 'r' | 'e' | 'f' | ' ' | '"' | '/' | '\\' | 'N' | '_' | 'L' | 'P' => {
+            yaml_adv(mut s, mut lexer, src)
+        },
+        'U' => {
+            yaml_adv(mut s, mut lexer, src)
+            for _ in 0u32..8u32 {
+                if yaml_is_hex_digit(lexer.lookahead()) {
+                    yaml_adv(mut s, mut lexer, src)
+                } else {
+                    return false
+                }
+            }
+        },
+        'u' => {
+            yaml_adv(mut s, mut lexer, src)
+            for _ in 0u32..4u32 {
+                if yaml_is_hex_digit(lexer.lookahead()) {
+                    yaml_adv(mut s, mut lexer, src)
+                } else {
+                    return false
+                }
+            }
+        },
+        'x' => {
+            yaml_adv(mut s, mut lexer, src)
+            for _ in 0u32..2u32 {
+                if yaml_is_hex_digit(lexer.lookahead()) {
+                    yaml_adv(mut s, mut lexer, src)
+                } else {
+                    return false
+                }
+            }
+        },
+        _ => return false,
+    }
+    yaml_mrk_end(mut s, mut lexer)
+    yaml_ret_sym(mut s, mut lexer, sym)
+}
+
+priv fn yaml_scn_drs_doc_end(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    if lexer.lookahead() != '-' && lexer.lookahead() != '.' {
+        return false
+    }
+    let delim = lexer.lookahead()
+    yaml_adv(mut s, mut lexer, src)
+    if lexer.lookahead() == delim {
+        yaml_adv(mut s, mut lexer, src)
+        if lexer.lookahead() == delim {
+            yaml_adv(mut s, mut lexer, src)
+            if yaml_is_wht(lexer.lookahead()) {
+                return true
+            }
+        }
+    }
+    yaml_mrk_end(mut s, mut lexer)
+    false
+}
+
+priv fn yaml_scn_dqt_str_cnt(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8], sym: u16) -> bool {
+    if !yaml_is_nb_double_char(lexer.lookahead()) {
+        return false
+    }
+    if s.cur_col == 0i16 && yaml_scn_drs_doc_end(mut s, mut lexer, src) {
+        yaml_mrk_end(mut s, mut lexer)
+        let rsym = if s.cur_chr == '-' { TOK_S_DRS_END } else { TOK_S_DOC_END }
+        return yaml_ret_sym(mut s, mut lexer, rsym)
+    } else {
+        yaml_adv(mut s, mut lexer, src)
+    }
+    while yaml_is_nb_double_char(lexer.lookahead()) {
+        yaml_adv(mut s, mut lexer, src)
+    }
+    yaml_mrk_end(mut s, mut lexer)
+    yaml_ret_sym(mut s, mut lexer, sym)
+}
+
+priv fn yaml_scn_sqt_str_cnt(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8], sym: u16) -> bool {
+    if !yaml_is_nb_single_char(lexer.lookahead()) {
+        return false
+    }
+    if s.cur_col == 0i16 && yaml_scn_drs_doc_end(mut s, mut lexer, src) {
+        yaml_mrk_end(mut s, mut lexer)
+        let rsym = if s.cur_chr == '-' { TOK_S_DRS_END } else { TOK_S_DOC_END }
+        return yaml_ret_sym(mut s, mut lexer, rsym)
+    } else {
+        yaml_adv(mut s, mut lexer, src)
+    }
+    while yaml_is_nb_single_char(lexer.lookahead()) {
+        yaml_adv(mut s, mut lexer, src)
+    }
+    yaml_mrk_end(mut s, mut lexer)
+    yaml_ret_sym(mut s, mut lexer, sym)
+}
+
+priv fn yaml_scn_blk_str_bgn(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8], sym: u16) -> bool {
+    if lexer.lookahead() != '|' && lexer.lookahead() != '>' {
+        return false
+    }
+    yaml_adv(mut s, mut lexer, src)
+    let cur_ind = s.ind_len_stk[s.ind_len_stk.len() - 1u64]
+    let ind: i16 = -1i16
+    if lexer.lookahead() >= '1' && lexer.lookahead() <= '9' {
+        ind = (lexer.lookahead() - '1').to_i16()
+        yaml_adv(mut s, mut lexer, src)
+        if lexer.lookahead() == '+' || lexer.lookahead() == '-' {
+            yaml_adv(mut s, mut lexer, src)
+        }
+    } else if lexer.lookahead() == '+' || lexer.lookahead() == '-' {
+        yaml_adv(mut s, mut lexer, src)
+        if lexer.lookahead() >= '1' && lexer.lookahead() <= '9' {
+            ind = (lexer.lookahead() - '1').to_i16()
+            yaml_adv(mut s, mut lexer, src)
+        }
+    }
+    if !yaml_is_wht(lexer.lookahead()) {
+        return false
+    }
+    yaml_mrk_end(mut s, mut lexer)
+    if ind != -1i16 {
+        ind = yaml_add_i16(ind, cur_ind)
+    } else {
+        ind = cur_ind
+        while yaml_is_wsp(lexer.lookahead()) {
+            yaml_adv(mut s, mut lexer, src)
+        }
+        if lexer.lookahead() == '#' {
+            yaml_adv(mut s, mut lexer, src)
+            while !yaml_is_nwl(lexer.lookahead()) && lexer.lookahead() != 0u32 {
+                yaml_adv(mut s, mut lexer, src)
+            }
+        }
+        if yaml_is_nwl(lexer.lookahead()) {
+            yaml_adv_nwl(mut s, mut lexer, src)
+        }
+        while lexer.lookahead() != 0u32 {
+            if lexer.lookahead() == ' ' {
+                yaml_adv(mut s, mut lexer, src)
+            } else if yaml_is_nwl(lexer.lookahead()) {
+                let c_minus_1 = yaml_sub_i16(s.cur_col, 1i16)
+                if c_minus_1 < ind {
+                    break
+                }
+                ind = c_minus_1
+                yaml_adv_nwl(mut s, mut lexer, src)
+            } else {
+                let c_minus_1 = yaml_sub_i16(s.cur_col, 1i16)
+                if c_minus_1 > ind {
+                    ind = c_minus_1
+                }
+                break
+            }
+        }
+    }
+    yaml_push_ind(mut s, IND_STR, ind)
+    yaml_ret_sym(mut s, mut lexer, sym)
+}
+
+priv fn yaml_scn_blk_str_cnt(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8], sym: u16) -> bool {
+    if !yaml_is_ns_char(lexer.lookahead()) {
+        return false
+    }
+    if s.cur_col == 0i16 && yaml_scn_drs_doc_end(mut s, mut lexer, src) {
+        if !yaml_pop_ind(mut s) {
+            return false
+        }
+        return yaml_ret_sym(mut s, mut lexer, TOK_BL)
+    } else {
+        yaml_adv(mut s, mut lexer, src)
+    }
+    yaml_mrk_end(mut s, mut lexer)
+    while true {
+        if yaml_is_ns_char(lexer.lookahead()) {
+            yaml_adv(mut s, mut lexer, src)
+            while yaml_is_ns_char(lexer.lookahead()) {
+                yaml_adv(mut s, mut lexer, src)
+            }
+            yaml_mrk_end(mut s, mut lexer)
+        }
+        if yaml_is_wsp(lexer.lookahead()) {
+            yaml_adv(mut s, mut lexer, src)
+            while yaml_is_wsp(lexer.lookahead()) {
+                yaml_adv(mut s, mut lexer, src)
+            }
+        } else {
+            break
+        }
+    }
+    yaml_ret_sym(mut s, mut lexer, sym)
+}
+
+priv fn yaml_scn_pln_cnt(mut s: YamlScanner, mut lexer: bts_runtime.ExtLexer, src: [u8], in_blk: bool) -> i8 {
+    let is_cur_saf = yaml_is_plain_safe(s.cur_chr, in_blk)
+    let is_lka_wsp = yaml_is_wsp(lexer.lookahead())
+    let is_lka_saf = yaml_is_plain_safe(lexer.lookahead(), in_blk)
+    if !(is_lka_saf || is_lka_wsp) {
+        return SCN_STOP
+    }
+    while true {
+        if is_lka_saf && lexer.lookahead() != '#' && lexer.lookahead() != ':' {
+            yaml_adv(mut s, mut lexer, src)
+            yaml_mrk_end(mut s, mut lexer)
+            s.sch_stt = yaml_adv_sch_stt(s.sch_stt, s.cur_chr, mut s.rlt_sch)
+        } else if is_cur_saf && lexer.lookahead() == '#' {
+            yaml_adv(mut s, mut lexer, src)
+            yaml_mrk_end(mut s, mut lexer)
+            s.sch_stt = yaml_adv_sch_stt(s.sch_stt, s.cur_chr, mut s.rlt_sch)
+        } else if is_lka_wsp {
+            yaml_adv(mut s, mut lexer, src)
+            s.sch_stt = yaml_adv_sch_stt(s.sch_stt, s.cur_chr, mut s.rlt_sch)
+        } else if lexer.lookahead() == ':' {
+            yaml_adv(mut s, mut lexer, src)
+        } else {
+            break
+        }
+
+        is_cur_saf = is_lka_saf
+        is_lka_wsp = yaml_is_wsp(lexer.lookahead())
+        is_lka_saf = yaml_is_plain_safe(lexer.lookahead(), in_blk)
+
+        if s.cur_chr == ':' {
+            if is_lka_saf {
+                yaml_mrk_end(mut s, mut lexer)
+                s.sch_stt = yaml_adv_sch_stt(s.sch_stt, s.cur_chr, mut s.rlt_sch)
+            } else {
+                return SCN_FAIL
+            }
+        }
+    }
+    SCN_SUCC
+}
+
+priv fn yaml_push_i16_le(mut buf: Vec<u8>, v: i16) {
+    let u = v.to_u16()
+    buf.push((u & 0xFFu16).to_u8())
+    buf.push(((u >> 8u16) & 0xFFu16).to_u8())
+}
+
+priv fn yaml_read_i16_le(bytes: [u8], pos: u64) -> i16 {
+    let u = bytes[pos].to_u16() | (bytes[pos + 1u64].to_u16() << 8u16)
+    u.to_i16()
+}
+
+impl bts_runtime.ExternalScanner for YamlScanner {
+    fn reset(mut s: YamlScanner) {
+        s.row = 0i16
+        s.col = 0i16
+        s.blk_imp_row = -1i16
+        s.blk_imp_col = -1i16
+        s.blk_imp_tab = 0i16
+        s.ind_typ_stk.clear()
+        s.ind_typ_stk.push(IND_ROT)
+        s.ind_len_stk.clear()
+        s.ind_len_stk.push(-1i16)
+        s.end_row = 0i16
+        s.end_col = 0i16
+        s.cur_row = 0i16
+        s.cur_col = 0i16
+        s.cur_chr = 0u32
+        s.sch_stt = 0i8
+        s.rlt_sch = .Str
+    }
+
+    fn serialize(s: YamlScanner, mut buf: Vec<u8>) {
+        buf.clear()
+        yaml_push_i16_le(mut buf, s.row)
+        yaml_push_i16_le(mut buf, s.col)
+        yaml_push_i16_le(mut buf, s.blk_imp_row)
+        yaml_push_i16_le(mut buf, s.blk_imp_col)
+        yaml_push_i16_le(mut buf, s.blk_imp_tab)
+        let i: u64 = 1u64
+        while i < s.ind_typ_stk.len() && buf.len() + 4u64 <= MAX_SERIALIZED_BYTES {
+            yaml_push_i16_le(mut buf, s.ind_typ_stk[i])
+            yaml_push_i16_le(mut buf, s.ind_len_stk[i])
+            i += 1u64
+        }
+    }
+
+    fn deserialize(mut s: YamlScanner, bytes: [u8]) {
+        s.row = 0i16
+        s.col = 0i16
+        s.blk_imp_row = -1i16
+        s.blk_imp_col = -1i16
+        s.blk_imp_tab = 0i16
+        s.ind_typ_stk.clear()
+        s.ind_typ_stk.push(IND_ROT)
+        s.ind_len_stk.clear()
+        s.ind_len_stk.push(-1i16)
+        if bytes.len() < 10u64 {
+            return
+        }
+        s.row = yaml_read_i16_le(bytes, 0u64)
+        s.col = yaml_read_i16_le(bytes, 2u64)
+        s.blk_imp_row = yaml_read_i16_le(bytes, 4u64)
+        s.blk_imp_col = yaml_read_i16_le(bytes, 6u64)
+        s.blk_imp_tab = yaml_read_i16_le(bytes, 8u64)
+        let pos: u64 = 10u64
+        while pos + 4u64 <= bytes.len() {
+            s.ind_typ_stk.push(yaml_read_i16_le(bytes, pos))
+            s.ind_len_stk.push(yaml_read_i16_le(bytes, pos + 2u64))
+            pos += 4u64
+        }
+    }
+
+    fn scan(mut s: YamlScanner, valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+        yaml_init(mut s)
+        yaml_mrk_end(mut s, mut lexer)
+
+        let allow_comment = !(bts_runtime.ext_valid(valid_symbols, TOK_R_DQT_STR_CTN)
+            || bts_runtime.ext_valid(valid_symbols, TOK_BR_DQT_STR_CTN)
+            || bts_runtime.ext_valid(valid_symbols, TOK_R_SQT_STR_CTN)
+            || bts_runtime.ext_valid(valid_symbols, TOK_BR_SQT_STR_CTN))
+
+        let stk_len = s.ind_len_stk.len()
+        let cur_ind = s.ind_len_stk[stk_len - 1u64]
+        let prt_ind = if stk_len >= 2u64 { s.ind_len_stk[stk_len - 2u64] } else { -1i16 }
+        let cur_ind_typ = s.ind_typ_stk[s.ind_typ_stk.len() - 1u64]
+
+        let has_tab_ind = false
+        let leading_spaces: i16 = 0i16
+
+        while true {
+            let la = lexer.lookahead()
+            if la == ' ' {
+                if !has_tab_ind {
+                    leading_spaces = yaml_inc_i16(leading_spaces)
+                }
+                yaml_skp(mut s, mut lexer, src)
+            } else if la == '\t' {
+                has_tab_ind = true
+                yaml_skp(mut s, mut lexer, src)
+            } else if yaml_is_nwl(la) {
+                has_tab_ind = false
+                leading_spaces = 0i16
+                yaml_skp_nwl(mut s, mut lexer, src)
+            } else if allow_comment && la == '#' {
+                if bts_runtime.ext_valid(valid_symbols, TOK_BR_BLK_STR_CTN)
+                    && bts_runtime.ext_valid(valid_symbols, TOK_BL)
+                    && s.cur_col <= cur_ind
+                {
+                    if !yaml_pop_ind(mut s) {
+                        return false
+                    }
+                    return yaml_ret_sym(mut s, mut lexer, TOK_BL)
+                }
+                let take_comment = if bts_runtime.ext_valid(valid_symbols, TOK_BR_BLK_STR_CTN) {
+                    s.cur_row == s.row
+                } else {
+                    s.cur_col == 0i16 || s.cur_row != s.row || s.cur_col > s.col
+                }
+                if take_comment {
+                    yaml_adv(mut s, mut lexer, src)
+                    while !yaml_is_nwl(lexer.lookahead()) && lexer.lookahead() != 0u32 {
+                        yaml_adv(mut s, mut lexer, src)
+                    }
+                    yaml_mrk_end(mut s, mut lexer)
+                    return yaml_ret_sym(mut s, mut lexer, TOK_COMMENT)
+                } else {
+                    break
+                }
+            } else {
+                break
+            }
+        }
+
+        if lexer.lookahead() == 0u32 {
+            if bts_runtime.ext_valid(valid_symbols, TOK_BL) {
+                yaml_mrk_end(mut s, mut lexer)
+                if !yaml_pop_ind(mut s) {
+                    return false
+                }
+                return yaml_ret_sym(mut s, mut lexer, TOK_BL)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_END_OF_FILE) {
+                yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_END_OF_FILE)
+            }
+            return false
+        }
+
+        let bgn_row = s.cur_row
+        let bgn_col = s.cur_col
+        let bgn_chr = lexer.lookahead()
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_BL) && bgn_col <= cur_ind && !has_tab_ind {
+            let should_close = if cur_ind == prt_ind && cur_ind_typ == IND_SEQ {
+                bgn_col < cur_ind || lexer.lookahead() != '-'
+            } else {
+                bgn_col <= prt_ind || cur_ind_typ == IND_STR
+            }
+            if should_close {
+                if !yaml_pop_ind(mut s) {
+                    return false
+                }
+                return yaml_ret_sym(mut s, mut lexer, TOK_BL)
+            }
+        }
+
+        let has_nwl = s.cur_row > s.row
+        let is_r = !has_nwl
+        let is_br = has_nwl && leading_spaces > cur_ind
+        let is_b = has_nwl && leading_spaces == cur_ind && !has_tab_ind
+        let is_s = bgn_col == 0i16
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_R_DIR_YML_VER) && is_r {
+            return yaml_scn_dir_yml_ver(mut s, mut lexer, src, TOK_R_DIR_YML_VER)
+        }
+        if bts_runtime.ext_valid(valid_symbols, TOK_R_DIR_TAG_HDL) && is_r {
+            return yaml_scn_dir_tag_hdl(mut s, mut lexer, src, TOK_R_DIR_TAG_HDL)
+        }
+        if bts_runtime.ext_valid(valid_symbols, TOK_R_DIR_TAG_PFX) && is_r {
+            return yaml_scn_dir_tag_pfx(mut s, mut lexer, src, TOK_R_DIR_TAG_PFX)
+        }
+        if bts_runtime.ext_valid(valid_symbols, TOK_R_DIR_RSV_PRM) && is_r {
+            return yaml_scn_dir_rsv_prm(mut s, mut lexer, src, TOK_R_DIR_RSV_PRM)
+        }
+        if bts_runtime.ext_valid(valid_symbols, TOK_BR_BLK_STR_CTN) && is_br {
+            if yaml_scn_blk_str_cnt(mut s, mut lexer, src, TOK_BR_BLK_STR_CTN) {
+                return true
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_R_DQT_STR_CTN) && is_r {
+            if yaml_scn_dqt_str_cnt(mut s, mut lexer, src, TOK_R_DQT_STR_CTN) {
+                return true
+            }
+        } else if bts_runtime.ext_valid(valid_symbols, TOK_BR_DQT_STR_CTN) && is_br {
+            if yaml_scn_dqt_str_cnt(mut s, mut lexer, src, TOK_BR_DQT_STR_CTN) {
+                return true
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_R_SQT_STR_CTN) && is_r {
+            if yaml_scn_sqt_str_cnt(mut s, mut lexer, src, TOK_R_SQT_STR_CTN) {
+                return true
+            }
+        } else if bts_runtime.ext_valid(valid_symbols, TOK_BR_SQT_STR_CTN) && is_br {
+            if yaml_scn_sqt_str_cnt(mut s, mut lexer, src, TOK_BR_SQT_STR_CTN) {
+                return true
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_R_ACR_CTN) && is_r {
+            return yaml_scn_acr_ctn(mut s, mut lexer, src, TOK_R_ACR_CTN)
+        }
+        if bts_runtime.ext_valid(valid_symbols, TOK_R_ALS_CTN) && is_r {
+            return yaml_scn_als_ctn(mut s, mut lexer, src, TOK_R_ALS_CTN)
+        }
+
+        let la = lexer.lookahead()
+        if la == '%' {
+            if bts_runtime.ext_valid(valid_symbols, TOK_S_DIR_YML_BGN) && is_s {
+                return yaml_scn_dir_bgn(mut s, mut lexer, src)
+            }
+        } else if la == '*' {
+            if bts_runtime.ext_valid(valid_symbols, TOK_R_ALS_BGN) && is_r {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                return yaml_scn_als_bgn(mut s, mut lexer, src, TOK_R_ALS_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BR_ALS_BGN) && is_br {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                return yaml_scn_als_bgn(mut s, mut lexer, src, TOK_BR_ALS_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_B_ALS_BGN) && is_b {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                return yaml_scn_als_bgn(mut s, mut lexer, src, TOK_B_ALS_BGN)
+            }
+        } else if la == '&' {
+            if bts_runtime.ext_valid(valid_symbols, TOK_R_ACR_BGN) && is_r {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                return yaml_scn_acr_bgn(mut s, mut lexer, src, TOK_R_ACR_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BR_ACR_BGN) && is_br {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                return yaml_scn_acr_bgn(mut s, mut lexer, src, TOK_BR_ACR_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_B_ACR_BGN) && is_b {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                return yaml_scn_acr_bgn(mut s, mut lexer, src, TOK_B_ACR_BGN)
+            }
+        } else if la == '!' {
+            if bts_runtime.ext_valid(valid_symbols, TOK_R_TAG) && is_r {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                return yaml_scn_tag(mut s, mut lexer, src, TOK_R_TAG)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BR_TAG) && is_br {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                return yaml_scn_tag(mut s, mut lexer, src, TOK_BR_TAG)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_B_TAG) && is_b {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                return yaml_scn_tag(mut s, mut lexer, src, TOK_B_TAG)
+            }
+        } else if la == '[' {
+            if bts_runtime.ext_valid(valid_symbols, TOK_R_FLW_SEQ_BGN) && is_r {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_R_FLW_SEQ_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BR_FLW_SEQ_BGN) && is_br {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_BR_FLW_SEQ_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_B_FLW_SEQ_BGN) && is_b {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_B_FLW_SEQ_BGN)
+            }
+        } else if la == ']' {
+            if bts_runtime.ext_valid(valid_symbols, TOK_R_FLW_SEQ_END) && is_r {
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_R_FLW_SEQ_END)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BR_FLW_SEQ_END) && is_br {
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_BR_FLW_SEQ_END)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_B_FLW_SEQ_END) && is_b {
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_B_FLW_SEQ_END)
+            }
+        } else if la == '{' {
+            if bts_runtime.ext_valid(valid_symbols, TOK_R_FLW_MAP_BGN) && is_r {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_R_FLW_MAP_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BR_FLW_MAP_BGN) && is_br {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_BR_FLW_MAP_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_B_FLW_MAP_BGN) && is_b {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_B_FLW_MAP_BGN)
+            }
+        } else if la == '}' {
+            if bts_runtime.ext_valid(valid_symbols, TOK_R_FLW_MAP_END) && is_r {
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_R_FLW_MAP_END)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BR_FLW_MAP_END) && is_br {
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_BR_FLW_MAP_END)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_B_FLW_MAP_END) && is_b {
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_B_FLW_MAP_END)
+            }
+        } else if la == ',' {
+            if bts_runtime.ext_valid(valid_symbols, TOK_R_FLW_SEP_BGN) && is_r {
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_R_FLW_SEP_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BR_FLW_SEP_BGN) && is_br {
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_BR_FLW_SEP_BGN)
+            }
+        } else if la == '"' {
+            if bts_runtime.ext_valid(valid_symbols, TOK_R_DQT_STR_BGN) && is_r {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_R_DQT_STR_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BR_DQT_STR_BGN) && is_br {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_BR_DQT_STR_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_B_DQT_STR_BGN) && is_b {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_B_DQT_STR_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_R_DQT_STR_END) && is_r {
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_R_DQT_STR_END)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BR_DQT_STR_END) && is_br {
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_BR_DQT_STR_END)
+            }
+        } else if la == '\'' {
+            if bts_runtime.ext_valid(valid_symbols, TOK_R_SQT_STR_BGN) && is_r {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_R_SQT_STR_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BR_SQT_STR_BGN) && is_br {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_BR_SQT_STR_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_B_SQT_STR_BGN) && is_b {
+                yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_B_SQT_STR_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_R_SQT_STR_END) && is_r {
+                yaml_adv(mut s, mut lexer, src)
+                if lexer.lookahead() == '\'' {
+                    yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                    return yaml_ret_sym(mut s, mut lexer, TOK_R_SQT_ESC_SQT)
+                } else {
+                    yaml_mrk_end(mut s, mut lexer)
+                    return yaml_ret_sym(mut s, mut lexer, TOK_R_SQT_STR_END)
+                }
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BR_SQT_STR_END) && is_br {
+                yaml_adv(mut s, mut lexer, src)
+                if lexer.lookahead() == '\'' {
+                    yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                    return yaml_ret_sym(mut s, mut lexer, TOK_BR_SQT_ESC_SQT)
+                } else {
+                    yaml_mrk_end(mut s, mut lexer)
+                    return yaml_ret_sym(mut s, mut lexer, TOK_BR_SQT_STR_END)
+                }
+            }
+        } else if la == '?' {
+            let is_r_blk_key = bts_runtime.ext_valid(valid_symbols, TOK_R_BLK_KEY_BGN) && is_r
+            let is_br_blk_key = bts_runtime.ext_valid(valid_symbols, TOK_BR_BLK_KEY_BGN) && is_br
+            let is_b_blk_key = bts_runtime.ext_valid(valid_symbols, TOK_B_BLK_KEY_BGN) && is_b
+            let is_r_flw_key = bts_runtime.ext_valid(valid_symbols, TOK_R_FLW_KEY_BGN) && is_r
+            let is_br_flw_key = bts_runtime.ext_valid(valid_symbols, TOK_BR_FLW_KEY_BGN) && is_br
+            if is_r_blk_key || is_br_blk_key || is_b_blk_key || is_r_flw_key || is_br_flw_key {
+                yaml_adv(mut s, mut lexer, src)
+                if yaml_is_wht(lexer.lookahead()) {
+                    yaml_mrk_end(mut s, mut lexer)
+                    if is_r_blk_key {
+                        if has_tab_ind { return false }
+                        yaml_push_ind(mut s, IND_MAP, bgn_col)
+                        return yaml_ret_sym(mut s, mut lexer, TOK_R_BLK_KEY_BGN)
+                    }
+                    if is_br_blk_key {
+                        if has_tab_ind { return false }
+                        yaml_push_ind(mut s, IND_MAP, bgn_col)
+                        return yaml_ret_sym(mut s, mut lexer, TOK_BR_BLK_KEY_BGN)
+                    }
+                    if is_b_blk_key { return yaml_ret_sym(mut s, mut lexer, TOK_B_BLK_KEY_BGN) }
+                    if is_r_flw_key { return yaml_ret_sym(mut s, mut lexer, TOK_R_FLW_KEY_BGN) }
+                    if is_br_flw_key { return yaml_ret_sym(mut s, mut lexer, TOK_BR_FLW_KEY_BGN) }
+                }
+            }
+        } else if la == ':' {
+            if bts_runtime.ext_valid(valid_symbols, TOK_R_FLW_JSV_BGN) && is_r {
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_R_FLW_JSV_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BR_FLW_JSV_BGN) && is_br {
+                yaml_adv(mut s, mut lexer, src); yaml_mrk_end(mut s, mut lexer)
+                return yaml_ret_sym(mut s, mut lexer, TOK_BR_FLW_JSV_BGN)
+            }
+            let is_r_blk_val = bts_runtime.ext_valid(valid_symbols, TOK_R_BLK_VAL_BGN) && is_r
+            let is_br_blk_val = bts_runtime.ext_valid(valid_symbols, TOK_BR_BLK_VAL_BGN) && is_br
+            let is_b_blk_val = bts_runtime.ext_valid(valid_symbols, TOK_B_BLK_VAL_BGN) && is_b
+            let is_r_blk_imp = bts_runtime.ext_valid(valid_symbols, TOK_R_BLK_IMP_BGN) && is_r
+            let is_r_flw_njv = bts_runtime.ext_valid(valid_symbols, TOK_R_FLW_NJV_BGN) && is_r
+            let is_br_flw_njv = bts_runtime.ext_valid(valid_symbols, TOK_BR_FLW_NJV_BGN) && is_br
+            if is_r_blk_val || is_br_blk_val || is_b_blk_val || is_r_blk_imp || is_r_flw_njv || is_br_flw_njv {
+                yaml_adv(mut s, mut lexer, src)
+                let is_lka_wht = yaml_is_wht(lexer.lookahead())
+                if is_lka_wht {
+                    if is_r_blk_val {
+                        if has_tab_ind { return false }
+                        yaml_push_ind(mut s, IND_MAP, bgn_col)
+                        yaml_mrk_end(mut s, mut lexer)
+                        return yaml_ret_sym(mut s, mut lexer, TOK_R_BLK_VAL_BGN)
+                    }
+                    if is_br_blk_val {
+                        if has_tab_ind { return false }
+                        yaml_push_ind(mut s, IND_MAP, bgn_col)
+                        yaml_mrk_end(mut s, mut lexer)
+                        return yaml_ret_sym(mut s, mut lexer, TOK_BR_BLK_VAL_BGN)
+                    }
+                    if is_b_blk_val {
+                        yaml_mrk_end(mut s, mut lexer)
+                        return yaml_ret_sym(mut s, mut lexer, TOK_B_BLK_VAL_BGN)
+                    }
+                    if is_r_blk_imp {
+                        if cur_ind != s.blk_imp_col {
+                            if s.blk_imp_tab != 0i16 { return false }
+                            yaml_push_ind(mut s, IND_MAP, s.blk_imp_col)
+                        }
+                        yaml_mrk_end(mut s, mut lexer)
+                        return yaml_ret_sym(mut s, mut lexer, TOK_R_BLK_IMP_BGN)
+                    }
+                }
+                let nx = lexer.lookahead()
+                if is_lka_wht || nx == ',' || nx == ']' || nx == '}' {
+                    if is_r_flw_njv {
+                        yaml_mrk_end(mut s, mut lexer)
+                        return yaml_ret_sym(mut s, mut lexer, TOK_R_FLW_NJV_BGN)
+                    }
+                    if is_br_flw_njv {
+                        yaml_mrk_end(mut s, mut lexer)
+                        return yaml_ret_sym(mut s, mut lexer, TOK_BR_FLW_NJV_BGN)
+                    }
+                }
+            }
+        } else if la == '-' {
+            let is_r_blk_seq = bts_runtime.ext_valid(valid_symbols, TOK_R_BLK_SEQ_BGN) && is_r
+            let is_br_blk_seq = bts_runtime.ext_valid(valid_symbols, TOK_BR_BLK_SEQ_BGN) && is_br
+            let is_b_blk_seq = bts_runtime.ext_valid(valid_symbols, TOK_B_BLK_SEQ_BGN) && is_b
+            let is_s_drs_end = is_s
+            if is_r_blk_seq || is_br_blk_seq || is_b_blk_seq || is_s_drs_end {
+                yaml_adv(mut s, mut lexer, src)
+                if yaml_is_wht(lexer.lookahead()) {
+                    if is_r_blk_seq {
+                        if has_tab_ind { return false }
+                        yaml_push_ind(mut s, IND_SEQ, bgn_col)
+                        yaml_mrk_end(mut s, mut lexer)
+                        return yaml_ret_sym(mut s, mut lexer, TOK_R_BLK_SEQ_BGN)
+                    }
+                    if is_br_blk_seq {
+                        if has_tab_ind { return false }
+                        yaml_push_ind(mut s, IND_SEQ, bgn_col)
+                        yaml_mrk_end(mut s, mut lexer)
+                        return yaml_ret_sym(mut s, mut lexer, TOK_BR_BLK_SEQ_BGN)
+                    }
+                    if is_b_blk_seq {
+                        if cur_ind_typ == IND_MAP {
+                            yaml_push_ind(mut s, IND_SEQ, bgn_col)
+                        }
+                        yaml_mrk_end(mut s, mut lexer)
+                        return yaml_ret_sym(mut s, mut lexer, TOK_B_BLK_SEQ_BGN)
+                    }
+                } else if lexer.lookahead() == '-' && is_s_drs_end {
+                    yaml_adv(mut s, mut lexer, src)
+                    if lexer.lookahead() == '-' {
+                        yaml_adv(mut s, mut lexer, src)
+                        if yaml_is_wht(lexer.lookahead()) {
+                            if bts_runtime.ext_valid(valid_symbols, TOK_BL) {
+                                if !yaml_pop_ind(mut s) { return false }
+                                return yaml_ret_sym(mut s, mut lexer, TOK_BL)
+                            }
+                            yaml_mrk_end(mut s, mut lexer)
+                            return yaml_ret_sym(mut s, mut lexer, TOK_S_DRS_END)
+                        }
+                    }
+                }
+            }
+        } else if la == '.' {
+            if is_s {
+                yaml_adv(mut s, mut lexer, src)
+                if lexer.lookahead() == '.' {
+                    yaml_adv(mut s, mut lexer, src)
+                    if lexer.lookahead() == '.' {
+                        yaml_adv(mut s, mut lexer, src)
+                        if yaml_is_wht(lexer.lookahead()) {
+                            if bts_runtime.ext_valid(valid_symbols, TOK_BL) {
+                                if !yaml_pop_ind(mut s) { return false }
+                                return yaml_ret_sym(mut s, mut lexer, TOK_BL)
+                            }
+                            yaml_mrk_end(mut s, mut lexer)
+                            return yaml_ret_sym(mut s, mut lexer, TOK_S_DOC_END)
+                        }
+                    }
+                }
+            }
+        } else if la == '\\' {
+            let is_r_nwl = bts_runtime.ext_valid(valid_symbols, TOK_R_DQT_ESC_NWL) && is_r
+            let is_br_nwl = bts_runtime.ext_valid(valid_symbols, TOK_BR_DQT_ESC_NWL) && is_br
+            let is_r_seq = bts_runtime.ext_valid(valid_symbols, TOK_R_DQT_ESC_SEQ) && is_r
+            let is_br_seq = bts_runtime.ext_valid(valid_symbols, TOK_BR_DQT_ESC_SEQ) && is_br
+            if is_r_nwl || is_br_nwl || is_r_seq || is_br_seq {
+                yaml_adv(mut s, mut lexer, src)
+                if yaml_is_nwl(lexer.lookahead()) {
+                    if is_r_nwl {
+                        yaml_mrk_end(mut s, mut lexer)
+                        return yaml_ret_sym(mut s, mut lexer, TOK_R_DQT_ESC_NWL)
+                    }
+                    if is_br_nwl {
+                        yaml_mrk_end(mut s, mut lexer)
+                        return yaml_ret_sym(mut s, mut lexer, TOK_BR_DQT_ESC_NWL)
+                    }
+                }
+                if is_r_seq { return yaml_scn_dqt_esc_seq(mut s, mut lexer, src, TOK_R_DQT_ESC_SEQ) }
+                if is_br_seq { return yaml_scn_dqt_esc_seq(mut s, mut lexer, src, TOK_BR_DQT_ESC_SEQ) }
+                return false
+            }
+        } else if la == '|' {
+            if bts_runtime.ext_valid(valid_symbols, TOK_R_BLK_LIT_BGN) && is_r {
+                return yaml_scn_blk_str_bgn(mut s, mut lexer, src, TOK_R_BLK_LIT_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BR_BLK_LIT_BGN) && is_br {
+                return yaml_scn_blk_str_bgn(mut s, mut lexer, src, TOK_BR_BLK_LIT_BGN)
+            }
+        } else if la == '>' {
+            if bts_runtime.ext_valid(valid_symbols, TOK_R_BLK_FLD_BGN) && is_r {
+                return yaml_scn_blk_str_bgn(mut s, mut lexer, src, TOK_R_BLK_FLD_BGN)
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BR_BLK_FLD_BGN) && is_br {
+                return yaml_scn_blk_str_bgn(mut s, mut lexer, src, TOK_BR_BLK_FLD_BGN)
+            }
+        }
+
+        let maybe_sgl_pln_blk = (bts_runtime.ext_valid(valid_symbols, TOK_R_SGL_PLN_STR_BLK) && is_r)
+            || (bts_runtime.ext_valid(valid_symbols, TOK_BR_SGL_PLN_STR_BLK) && is_br)
+            || (bts_runtime.ext_valid(valid_symbols, TOK_B_SGL_PLN_STR_BLK) && is_b)
+        let maybe_sgl_pln_flw = (bts_runtime.ext_valid(valid_symbols, TOK_R_SGL_PLN_STR_FLW) && is_r)
+            || (bts_runtime.ext_valid(valid_symbols, TOK_BR_SGL_PLN_STR_FLW) && is_br)
+        let maybe_mtl_pln_blk = (bts_runtime.ext_valid(valid_symbols, TOK_R_MTL_PLN_STR_BLK) && is_r)
+            || (bts_runtime.ext_valid(valid_symbols, TOK_BR_MTL_PLN_STR_BLK) && is_br)
+        let maybe_mtl_pln_flw = (bts_runtime.ext_valid(valid_symbols, TOK_R_MTL_PLN_STR_FLW) && is_r)
+            || (bts_runtime.ext_valid(valid_symbols, TOK_BR_MTL_PLN_STR_FLW) && is_br)
+
+        if maybe_sgl_pln_blk || maybe_sgl_pln_flw || maybe_mtl_pln_blk || maybe_mtl_pln_flw {
+            let is_in_blk = maybe_sgl_pln_blk || maybe_mtl_pln_blk
+            if yaml_sub_i16(s.cur_col, bgn_col) == 0i16 {
+                yaml_adv(mut s, mut lexer, src)
+            }
+            if yaml_sub_i16(s.cur_col, bgn_col) == 1i16 {
+                let is_plain_first = (yaml_is_ns_char(bgn_chr) && !yaml_is_c_indicator(bgn_chr))
+                    || ((bgn_chr == '-' || bgn_chr == '?' || bgn_chr == ':')
+                        && yaml_is_plain_safe(lexer.lookahead(), is_in_blk))
+                if !is_plain_first {
+                    return false
+                }
+                s.sch_stt = yaml_adv_sch_stt(s.sch_stt, s.cur_chr, mut s.rlt_sch)
+            } else {
+                s.sch_stt = SCH_STT_FRZ
+            }
+
+            yaml_mrk_end(mut s, mut lexer)
+
+            while true {
+                if !yaml_is_nwl(lexer.lookahead()) {
+                    if yaml_scn_pln_cnt(mut s, mut lexer, src, is_in_blk) != SCN_SUCC {
+                        break
+                    }
+                }
+                if lexer.lookahead() == 0u32 || !yaml_is_nwl(lexer.lookahead()) {
+                    break
+                }
+                while true {
+                    if yaml_is_nwl(lexer.lookahead()) {
+                        yaml_adv_nwl(mut s, mut lexer, src)
+                    } else if yaml_is_wsp(lexer.lookahead()) {
+                        yaml_adv(mut s, mut lexer, src)
+                    } else {
+                        break
+                    }
+                }
+                if lexer.lookahead() == 0u32 || s.cur_col <= cur_ind {
+                    break
+                }
+                if s.cur_col == 0i16 && yaml_scn_drs_doc_end(mut s, mut lexer, src) {
+                    break
+                }
+            }
+
+            let pos_tag: u8 = if is_r { 0u8 } else if is_br { 1u8 } else { 2u8 }
+            if s.end_row == bgn_row {
+                if maybe_sgl_pln_blk {
+                    yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                    return yaml_ret_sym(mut s, mut lexer, yaml_sgl_pln_sym(s.rlt_sch, pos_tag, true))
+                }
+                if maybe_sgl_pln_flw {
+                    return yaml_ret_sym(mut s, mut lexer, yaml_sgl_pln_sym(s.rlt_sch, pos_tag, false))
+                }
+            } else {
+                if maybe_mtl_pln_blk {
+                    yaml_may_upd_imp_col(mut s, bgn_row, bgn_col, has_tab_ind)
+                    let msym = if is_r { TOK_R_MTL_PLN_STR_BLK } else { TOK_BR_MTL_PLN_STR_BLK }
+                    return yaml_ret_sym(mut s, mut lexer, msym)
+                }
+                if maybe_mtl_pln_flw {
+                    let msym = if is_r { TOK_R_MTL_PLN_STR_FLW } else { TOK_BR_MTL_PLN_STR_FLW }
+                    return yaml_ret_sym(mut s, mut lexer, msym)
+                }
+            }
+            return false
+        }
+
+        !bts_runtime.ext_valid(valid_symbols, TOK_ERR_REC)
+    }
+}

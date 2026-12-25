@@ -1,0 +1,63 @@
+/// Pure-Blood Swift Tree-sitter language bundle and registry wiring (`caps: []`).
+namespace bts_lang_swift
+
+/// Fresh parse of `src` into `tree` using `SwiftScanner`.
+pub fn parse_fresh_into(
+    mut parser: bts_runtime.Parser,
+    mut tree: bts_runtime.Tree,
+    lang: bts_runtime.Language,
+    src: [u8],
+) {
+    let sc = SwiftScanner.new()
+    bts_runtime.parse_fresh_into(mut parser, mut tree, lang, mut sc, src)
+}
+
+/// In-place incremental reparse of `src` updating `tree.root` using `SwiftScanner`.
+pub fn parse_incremental(
+    mut parser: bts_runtime.Parser,
+    mut tree: bts_runtime.Tree,
+    lang: bts_runtime.Language,
+    src: [u8],
+    edited_root: u32,
+    live_hint: u64,
+) {
+    let sc = SwiftScanner.new()
+    bts_runtime.parse_incremental(mut parser, mut tree, lang, mut sc, src, edited_root, live_hint)
+}
+
+/// Persistent incremental reparse of `src` returning the new root ID using `SwiftScanner`.
+pub fn parse_incremental_from(
+    mut parser: bts_runtime.Parser,
+    mut tree: bts_runtime.Tree,
+    lang: bts_runtime.Language,
+    src: [u8],
+    edited_root: u32,
+) -> u32 {
+    let sc = SwiftScanner.new()
+    bts_runtime.parse_incremental_from(mut parser, mut tree, lang, mut sc, src, edited_root)
+}
+
+/// Decompress and load the Swift `bts_runtime.Language` table.
+pub fn language() -> bts_runtime.Language fails { bts_runtime.BadTable } {
+    bts_runtime.load_language_bstb(TABLE_ZSTD_B64)?
+}
+
+/// Return the lazy `bts_core.LanguageBundle` for Swift (`id: "swift"`).
+pub fn bundle() -> bts_core.LanguageBundle {
+    bts_core.LanguageBundle.new(
+        bts_core.LanguageAssets {
+            id: LANG_NAME,
+            table_zstd_b64: TABLE_ZSTD_B64,
+            highlights_scm: HIGHLIGHTS_SCM,
+            folds_scm: FOLDS_SCM,
+        },
+        parse_fresh_into,
+        parse_incremental,
+        parse_incremental_from,
+    )
+}
+
+/// Register the Swift bundle into `reg`.
+pub fn register(mut reg: bts_core.LanguageRegistry) {
+    reg.register(bundle())
+}

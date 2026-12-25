@@ -1,0 +1,218 @@
+/// Full parity, GLR state serialization, incremental edit, highlight, and fold tests for `bts_lang_bash` (`REQ-22`).
+namespace bts_lang_bash
+
+priv const FIXTURE_1_SRC: str = r##"#!/usr/bin/env bash
+cat <<'RAW_EOF'
+Literal $HOME and $(not_expanded)
+RAW_EOF
+
+cat <<EOF
+Hello $USER from $(hostname)
+Line two
+EOF
+
+if true; then
+	cat <<-INDENT
+		Indented line $VAR
+	INDENT
+fi
+
+cat <<"QUOTED"
+quoted delimiter
+QUOTED
+"##
+
+priv const FIXTURE_1_SEXP: str = r##"(program (comment) (redirected_statement body: (command name: (command_name (word))) redirect: (heredoc_redirect (heredoc_start) (heredoc_body) (heredoc_end))) (redirected_statement body: (command name: (command_name (word))) redirect: (heredoc_redirect (heredoc_start) (heredoc_body (simple_expansion (variable_name)) (heredoc_content) (command_substitution (command name: (command_name (word)))) (heredoc_content)) (heredoc_end))) (if_statement condition: (command name: (command_name (word))) (redirected_statement body: (command name: (command_name (word))) redirect: (heredoc_redirect (heredoc_start) (heredoc_body (simple_expansion (variable_name)) (heredoc_content)) (heredoc_end)))) (redirected_statement body: (command name: (command_name (word))) redirect: (heredoc_redirect (heredoc_start) (heredoc_body) (heredoc_end))))"##
+
+priv const FIXTURE_2_SRC: str = r##"shopt -s extglob
+case "$item" in
+  @(foo|bar)*)
+    echo "matched"
+    ;;
+  !(baz))
+    echo $'ansi\tnewline\nquote'
+    ;;
+  *)
+    echo 'raw string'
+    ;;
+esac
+
+if [[ $line =~ ^[A-Za-z_]+([0-9]+)$ ]]; then
+  echo "$line"
+fi
+
+if [ -f "$path" ] && [ -n "$path" ]; then
+  echo $
+fi
+"##
+
+priv const FIXTURE_2_SEXP: str = r##"(program (command name: (command_name (word)) argument: (word) argument: (word)) (case_statement value: (string (simple_expansion (variable_name))) (case_item value: (extglob_pattern) (command name: (command_name (word)) argument: (string (string_content)))) (case_item value: (extglob_pattern) (command name: (command_name (word)) argument: (ansi_c_string))) (case_item value: (extglob_pattern) (command name: (command_name (word)) argument: (raw_string)))) (if_statement condition: (test_command (binary_expression left: (simple_expansion (variable_name)) right: (regex))) (command name: (command_name (word)) argument: (string (simple_expansion (variable_name))))) (if_statement condition: (list (test_command (unary_expression operator: (test_operator) (string (simple_expansion (variable_name))))) (test_command (unary_expression operator: (test_operator) (string (simple_expansion (variable_name)))))) (command name: (command_name (word)))))"##
+
+priv const FIXTURE_3_SRC: str = r##"export APP_ENV=prod
+arr=(one two three)
+
+deploy() {
+  local base="${1:-/tmp/app}"
+  local name="${base##*/}"
+  local count="${#arr[@]}"
+  for i in {1..5}; do
+    echo "$name:$i:$count" 2>&1
+  done
+  for ((j = 0; j < 3; j++)); do
+    echo "$j"
+  done
+}
+
+deploy "/opt/service" | sort
+"##
+
+priv const FIXTURE_3_SEXP: str = r##"(program (declaration_command (variable_assignment name: (variable_name) value: (word))) (variable_assignment name: (variable_name) value: (array (word) (word) (word))) (function_definition name: (word) body: (compound_statement (declaration_command (variable_assignment name: (variable_name) value: (string (expansion (variable_name) (word))))) (declaration_command (variable_assignment name: (variable_name) value: (string (expansion (variable_name) (regex))))) (declaration_command (variable_assignment name: (variable_name) value: (string (expansion (subscript name: (variable_name) index: (word)))))) (for_statement variable: (variable_name) value: (brace_expression (number) (number)) body: (do_group (redirected_statement body: (command name: (command_name (word)) argument: (string (simple_expansion (variable_name)) (string_content) (simple_expansion (variable_name)) (string_content) (simple_expansion (variable_name)))) redirect: (file_redirect descriptor: (file_descriptor) destination: (number))))) (c_style_for_statement initializer: (variable_assignment name: (variable_name) value: (number)) condition: (binary_expression left: (word) right: (number)) update: (postfix_expression (word)) body: (do_group (command name: (command_name (word)) argument: (string (simple_expansion (variable_name)))))))) (pipeline (command name: (command_name (word)) argument: (string (string_content))) (command name: (command_name (word)))))"##
+
+priv fn bash_parse_sexp(lang: bts_runtime.Language, text: str) -> str fails { std.Malformed } {
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let bytes: [u8] = text
+    let tree = b.parse_fresh(mut p, lang, bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    out.to_str()?
+}
+
+priv fn bash_has_token(lines: Vec<bts_core.LineHighlights>, want: bts_core.HighlightToken) -> bool {
+    for lh in lines {
+        for sp in lh.spans {
+            if sp.token == want {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn bash_assert_glr_roundtrip(mut sc: BashScanner) {
+    let buf1 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc, mut buf1)
+    assert buf1.len() <= 65535u64
+    let restored = BashScanner.new()
+    bts_runtime.ExternalScanner.deserialize(mut restored, buf1.view_of())
+    let buf2 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(restored, mut buf2)
+    assert buf1.len() == buf2.len()
+    assert buf1.view_of().eq(buf2.view_of())
+}
+
+
+test "bash golden sexp parity 01_heredocs.sh" {
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let src_bytes: [u8] = FIXTURE_1_SRC
+    let tree = b.parse_fresh(mut p, lang, src_bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let got = out.to_str()?
+    assert got == FIXTURE_1_SEXP
+}
+
+test "bash golden sexp parity 02_extglob_and_regex.sh" {
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let src_bytes: [u8] = FIXTURE_2_SRC
+    let tree = b.parse_fresh(mut p, lang, src_bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let got = out.to_str()?
+    assert got == FIXTURE_2_SEXP
+}
+
+test "bash golden sexp parity 03_expansions_and_funcs.sh" {
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let src_bytes: [u8] = FIXTURE_3_SRC
+    let tree = b.parse_fresh(mut p, lang, src_bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let got = out.to_str()?
+    assert got == FIXTURE_3_SEXP
+}
+
+test "bash glr serialize deserialize roundtrip" {
+    let sc0 = BashScanner.new()
+    bash_assert_glr_roundtrip(mut sc0)
+
+    // Seed two stacked heredocs ("EOF" raw + "INDENT" indented) + extglob depth.
+    let seeded = Vec.new<u8>()
+    seeded.push(2u8) // last_glob_paren_depth
+    seeded.push(1u8) // ext_was_in_double_quote
+    seeded.push(0u8) // ext_saw_outside_quote
+    seeded.push(2u8) // 2 heredocs
+    // heredoc 0: raw=1, started=1, allows_indent=0, len=3, "EOF"
+    seeded.push(1u8); seeded.push(1u8); seeded.push(0u8)
+    seeded.push(3u8); seeded.push(0u8); seeded.push(0u8); seeded.push(0u8)
+    seeded.push('E'); seeded.push('O'); seeded.push('F')
+    // heredoc 1: raw=0, started=0, allows_indent=1, len=6, "INDENT"
+    seeded.push(0u8); seeded.push(0u8); seeded.push(1u8)
+    seeded.push(6u8); seeded.push(0u8); seeded.push(0u8); seeded.push(0u8)
+    seeded.push('I'); seeded.push('N'); seeded.push('D'); seeded.push('E'); seeded.push('N'); seeded.push('T')
+
+    let sc1 = BashScanner.new()
+    bts_runtime.ExternalScanner.deserialize(mut sc1, seeded.view_of())
+    bash_assert_glr_roundtrip(mut sc1)
+    let out = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc1, mut out)
+    assert out.view_of().eq(seeded.view_of())
+}
+
+test "bash incremental edit parity" {
+    let lang = language()?
+    let b = bundle()
+    let old_src = "cat <<EOF\nhello $$USER\nEOF\necho ok\n"
+    let new_src = "cat <<EOF\nhello $$HOME\nEOF\necho ok\n"
+    let p = bts_runtime.parser_new()
+    let old_bytes: [u8] = old_src
+    let tree = b.parse_fresh(mut p, lang, old_bytes)
+    let edit = bts_runtime.InputEdit {
+        start_byte: 17u32,
+        old_end_byte: 21u32,
+        new_end_byte: 21u32,
+        start_point: bts_runtime.Point { row: 1u32, col: 7u32 },
+        old_end_point: bts_runtime.Point { row: 1u32, col: 11u32 },
+        new_end_point: bts_runtime.Point { row: 1u32, col: 11u32 },
+    }
+    let edited_root = bts_runtime.parser_apply_edit(mut p, mut tree, edit)
+    let new_bytes: [u8] = new_src
+    b.parse_incremental(mut p, mut tree, lang, new_bytes, edited_root, new_bytes.len() + 64u64)
+    let inc_out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut inc_out)
+    let inc_sexp = inc_out.to_str()?
+    let fresh_sexp = bash_parse_sexp(lang, new_src)?
+    assert inc_sexp == fresh_sexp
+}
+
+test "bash highlights and folds" {
+    let lang = language()?
+    let reg = bts_core.LanguageRegistry.new()
+    register(mut reg)
+    assert reg.has_bundle("bash")
+    let hl = reg.highlighter_for("deploy.sh")?
+    let lines = Vec.new<bts_core.LineHighlights>()
+    let done = hl.highlight_range(FIXTURE_3_SRC, 0u32, 100u32, 0u32, mut lines)
+    assert done
+    assert lines.len() >= 10u64
+    assert bash_has_token(lines, .Keyword)
+    assert bash_has_token(lines, .String)
+    assert bash_has_token(lines, .Title)
+    assert bash_has_token(lines, .Attr)
+
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let bytes: [u8] = FIXTURE_3_SRC
+    let tree = b.parse_fresh(mut p, lang, bytes)
+    let folds = bts_core.extract_folds(b, lang, tree, FIXTURE_3_SRC)?
+    assert folds.len() >= 3u64
+    for f in folds {
+        assert f.start_line < f.end_line
+    }
+}

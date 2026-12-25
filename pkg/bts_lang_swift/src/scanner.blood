@@ -1,0 +1,909 @@
+/// Pure-Blood stateful external scanner for Swift (`alex-pinkus/tree-sitter-swift` `0.7.4`, 34 external tokens, `caps: []`).
+namespace bts_lang_swift
+
+priv const TOK_BLOCK_COMMENT: u16 = 0u16
+priv const TOK_RAW_STR_PART: u16 = 1u16
+priv const TOK_RAW_STR_CONTINUING_INDICATOR: u16 = 2u16
+priv const TOK_RAW_STR_END_PART: u16 = 3u16
+priv const TOK_IMPLICIT_SEMI: u16 = 4u16
+priv const TOK_EXPLICIT_SEMI: u16 = 5u16
+priv const TOK_ARROW_OPERATOR: u16 = 6u16
+priv const TOK_DOT_OPERATOR: u16 = 7u16
+priv const TOK_CONJUNCTION_OPERATOR: u16 = 8u16
+priv const TOK_DISJUNCTION_OPERATOR: u16 = 9u16
+priv const TOK_NIL_COALESCING_OPERATOR: u16 = 10u16
+priv const TOK_DOUBLE_OPTIONAL: u16 = 11u16
+priv const TOK_EQUAL_SIGN: u16 = 12u16
+priv const TOK_EQ_EQ: u16 = 13u16
+priv const TOK_PLUS_THEN_WS: u16 = 14u16
+priv const TOK_MINUS_THEN_WS: u16 = 15u16
+priv const TOK_BANG: u16 = 16u16
+priv const TOK_THROWS_KEYWORD: u16 = 17u16
+priv const TOK_RETHROWS_KEYWORD: u16 = 18u16
+priv const TOK_DEFAULT_KEYWORD: u16 = 19u16
+priv const TOK_WHERE_KEYWORD: u16 = 20u16
+priv const TOK_ELSE_KEYWORD: u16 = 21u16
+priv const TOK_CATCH_KEYWORD: u16 = 22u16
+priv const TOK_AS_KEYWORD: u16 = 23u16
+priv const TOK_AS_QUEST: u16 = 24u16
+priv const TOK_AS_BANG: u16 = 25u16
+priv const TOK_ASYNC_KEYWORD: u16 = 26u16
+priv const TOK_CUSTOM_OPERATOR: u16 = 27u16
+priv const TOK_HASH_SYMBOL: u16 = 28u16
+priv const TOK_DIRECTIVE_IF: u16 = 29u16
+priv const TOK_DIRECTIVE_ELSEIF: u16 = 30u16
+priv const TOK_DIRECTIVE_ELSE: u16 = 31u16
+priv const TOK_DIRECTIVE_ENDIF: u16 = 32u16
+priv const TOK_FAKE_TRY_BANG: u16 = 33u16
+
+priv const OP_ARROW: u8 = 0u8
+priv const OP_DOT: u8 = 1u8
+priv const OP_CONJUNCTION: u8 = 2u8
+priv const OP_DISJUNCTION: u8 = 3u8
+priv const OP_NIL_COALESCING: u8 = 4u8
+priv const OP_EQUAL_SIGN: u8 = 5u8
+priv const OP_EQUALITY: u8 = 6u8
+priv const OP_PLUS_THEN_WS: u8 = 7u8
+priv const OP_MINUS_THEN_WS: u8 = 8u8
+priv const OP_BANG: u8 = 9u8
+priv const OP_THROWS: u8 = 10u8
+priv const OP_RETHROWS: u8 = 11u8
+priv const OP_DEFAULT: u8 = 12u8
+priv const OP_WHERE: u8 = 13u8
+priv const OP_ELSE: u8 = 14u8
+priv const OP_CATCH: u8 = 15u8
+priv const OP_AS: u8 = 16u8
+priv const OP_AS_QUESTION: u8 = 17u8
+priv const OP_AS_BANG: u8 = 18u8
+priv const OP_ASYNC: u8 = 19u8
+
+priv const TERM_ALPHANUMERIC: u8 = 0u8
+priv const TERM_OPERATOR_SYMBOLS: u8 = 1u8
+priv const TERM_OPERATOR_OR_DOT: u8 = 2u8
+priv const TERM_NON_WHITESPACE: u8 = 3u8
+
+priv const RESERVED_OP_COUNT: u64 = 31u64
+priv const DIRECTIVE_COUNT: u64 = 4u64
+
+@derive(Copy, std.Eq)
+priv enum ParseDirective {
+    ContinueNothingFound
+    ContinueTokenFound
+    ContinueSlashConsumed
+    StopNothingFound
+    StopTokenFound
+    StopEndOfFile
+}
+
+/// Stateful pure-Blood external scanner for Swift (4-byte GLR serialized state).
+@derive(Copy, std.Eq, std.Show)
+pub struct SwiftScanner {
+    priv ongoing_raw_str_hash_count: u32
+}
+
+/// Construct a fresh `SwiftScanner` in start-of-file state.
+pub fn SwiftScanner.new() -> SwiftScanner {
+    SwiftScanner { ongoing_raw_str_hash_count: 0u32 }
+}
+
+priv fn swift_is_wspace(c: u32) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11u32 || c == 12u32
+}
+
+priv fn swift_is_alnum(c: u32) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+priv fn swift_should_treat_as_wspace(c: u32) -> bool {
+    swift_is_wspace(c) || c == ';'
+}
+
+priv fn swift_is_op_symbol(c: u32) -> bool {
+    match c {
+        '/' | '=' | '-' | '+' | '!' | '*' | '%' | '<' | '>' | '&' | '|' | '^' | '?' | '~' => true,
+        _ => false,
+    }
+}
+
+priv fn swift_is_non_consuming_cross_semi(c: u32) -> bool {
+    match c {
+        '?' | ':' | '{' | '&' | '|' | '^' | '<' | '>' => true,
+        _ => false,
+    }
+}
+
+priv fn swift_operator_str(op_idx: u8) -> str {
+    match op_idx {
+        0u8 => "->",
+        1u8 => ".",
+        2u8 => "&&",
+        3u8 => "||",
+        4u8 => "??",
+        5u8 => "=",
+        6u8 => "==",
+        7u8 => "+",
+        8u8 => "-",
+        9u8 => "!",
+        10u8 => "throws",
+        11u8 => "rethrows",
+        12u8 => "default",
+        13u8 => "where",
+        14u8 => "else",
+        15u8 => "catch",
+        16u8 => "as",
+        17u8 => "as?",
+        18u8 => "as!",
+        _ => "async",
+    }
+}
+
+priv fn swift_operator_term(op_idx: u8) -> u8 {
+    match op_idx {
+        1u8 => TERM_OPERATOR_OR_DOT,
+        7u8 | 8u8 => TERM_NON_WHITESPACE,
+        10u8 | 11u8 | 12u8 | 13u8 | 14u8 | 15u8 | 16u8 | 19u8 => TERM_ALPHANUMERIC,
+        _ => TERM_OPERATOR_SYMBOLS,
+    }
+}
+
+priv fn swift_operator_symbol(op_idx: u8) -> u16 {
+    match op_idx {
+        0u8 => TOK_ARROW_OPERATOR,
+        1u8 => TOK_DOT_OPERATOR,
+        2u8 => TOK_CONJUNCTION_OPERATOR,
+        3u8 => TOK_DISJUNCTION_OPERATOR,
+        4u8 => TOK_NIL_COALESCING_OPERATOR,
+        5u8 => TOK_EQUAL_SIGN,
+        6u8 => TOK_EQ_EQ,
+        7u8 => TOK_PLUS_THEN_WS,
+        8u8 => TOK_MINUS_THEN_WS,
+        9u8 => TOK_BANG,
+        10u8 => TOK_THROWS_KEYWORD,
+        11u8 => TOK_RETHROWS_KEYWORD,
+        12u8 => TOK_DEFAULT_KEYWORD,
+        13u8 => TOK_WHERE_KEYWORD,
+        14u8 => TOK_ELSE_KEYWORD,
+        15u8 => TOK_CATCH_KEYWORD,
+        16u8 => TOK_AS_KEYWORD,
+        17u8 => TOK_AS_QUEST,
+        18u8 => TOK_AS_BANG,
+        _ => TOK_ASYNC_KEYWORD,
+    }
+}
+
+priv fn swift_reserved_op_str(op_idx: u64) -> str {
+    match op_idx {
+        0u64 => "/",
+        1u64 => "=",
+        2u64 => "-",
+        3u64 => "+",
+        4u64 => "!",
+        5u64 => "*",
+        6u64 => "%",
+        7u64 => "<",
+        8u64 => ">",
+        9u64 => "&",
+        10u64 => "|",
+        11u64 => "^",
+        12u64 => "?",
+        13u64 => "~",
+        14u64 => ".",
+        15u64 => "..",
+        16u64 => "->",
+        17u64 => "/*",
+        18u64 => "*/",
+        19u64 => "+=",
+        20u64 => "-=",
+        21u64 => "*=",
+        22u64 => "/=",
+        23u64 => "%=",
+        24u64 => ">>",
+        25u64 => "<<",
+        26u64 => "++",
+        27u64 => "--",
+        28u64 => "===",
+        29u64 => "...",
+        _ => "..<",
+    }
+}
+
+priv fn swift_directive_str(dir_idx: u64) -> str {
+    match dir_idx {
+        0u64 => "if",
+        1u64 => "elseif",
+        2u64 => "else",
+        _ => "endif",
+    }
+}
+
+priv fn swift_directive_sym(dir_idx: u64) -> u16 {
+    match dir_idx {
+        0u64 => TOK_DIRECTIVE_IF,
+        1u64 => TOK_DIRECTIVE_ELSEIF,
+        2u64 => TOK_DIRECTIVE_ELSE,
+        _ => TOK_DIRECTIVE_ENDIF,
+    }
+}
+
+priv fn swift_str_char_at(s: str, idx: u64) -> u32 {
+    if idx < s.len() { s.byte(idx).to_u32() } else { 0u32 }
+}
+
+priv fn swift_is_cross_semi_token(op: u16) -> bool {
+    match op {
+        TOK_ARROW_OPERATOR
+        | TOK_DOT_OPERATOR
+        | TOK_EQUAL_SIGN
+        | TOK_EQ_EQ
+        | TOK_PLUS_THEN_WS
+        | TOK_MINUS_THEN_WS
+        | TOK_THROWS_KEYWORD
+        | TOK_RETHROWS_KEYWORD
+        | TOK_DEFAULT_KEYWORD
+        | TOK_WHERE_KEYWORD
+        | TOK_ELSE_KEYWORD
+        | TOK_CATCH_KEYWORD
+        | TOK_AS_KEYWORD
+        | TOK_AS_QUEST
+        | TOK_AS_BANG
+        | TOK_ASYNC_KEYWORD
+        | TOK_CUSTOM_OPERATOR => true,
+        _ => false,
+    }
+}
+
+priv fn swift_any_reserved_ops(encountered: [u8; 31]) -> bool {
+    let i: u64 = 0
+    while i < RESERVED_OP_COUNT {
+        if encountered[i] == 2u8 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn swift_is_legal_custom_operator(char_idx: u64, first_char: u32, cur_char: u32) -> bool {
+    let is_first_char = char_idx == 0u64
+    match cur_char {
+        '=' | '-' | '+' | '!' | '%' | '<' | '>' | '&' | '|' | '^' | '?' | '~' => true,
+        '.' => is_first_char || first_char == '.',
+        '*' | '/' => char_idx != 1u64 || first_char != '/',
+        _ => {
+            if (cur_char >= 0x00A1u32 && cur_char <= 0x00A7u32)
+                || cur_char == 0x00A9u32
+                || cur_char == 0x00ABu32
+                || cur_char == 0x00ACu32
+                || cur_char == 0x00AEu32
+                || (cur_char >= 0x00B0u32 && cur_char <= 0x00B1u32)
+                || cur_char == 0x00B6u32
+                || cur_char == 0x00BBu32
+                || cur_char == 0x00BFu32
+                || cur_char == 0x00D7u32
+                || cur_char == 0x00F7u32
+                || (cur_char >= 0x2016u32 && cur_char <= 0x2017u32)
+                || (cur_char >= 0x2020u32 && cur_char <= 0x2027u32)
+                || (cur_char >= 0x2030u32 && cur_char <= 0x203Eu32)
+                || (cur_char >= 0x2041u32 && cur_char <= 0x2053u32)
+                || (cur_char >= 0x2055u32 && cur_char <= 0x205Eu32)
+                || (cur_char >= 0x2190u32 && cur_char <= 0x23FFu32)
+                || (cur_char >= 0x2500u32 && cur_char <= 0x2775u32)
+                || (cur_char >= 0x2794u32 && cur_char <= 0x2BFFu32)
+                || (cur_char >= 0x2E00u32 && cur_char <= 0x2E7Fu32)
+                || (cur_char >= 0x3001u32 && cur_char <= 0x3003u32)
+                || (cur_char >= 0x3008u32 && cur_char <= 0x3020u32)
+                || cur_char == 0x3030u32
+            {
+                true
+            } else if (cur_char >= 0x0300u32 && cur_char <= 0x036Fu32)
+                || (cur_char >= 0x1DC0u32 && cur_char <= 0x1DFFu32)
+                || (cur_char >= 0x20D0u32 && cur_char <= 0x20FFu32)
+                || (cur_char >= 0xFE00u32 && cur_char <= 0xFE0Fu32)
+                || (cur_char >= 0xFE20u32 && cur_char <= 0xFE2Fu32)
+                || (cur_char >= 0xE0100u32 && cur_char <= 0xE01EFu32)
+            {
+                !is_first_char
+            } else {
+                false
+            }
+        },
+    }
+}
+
+priv fn swift_collect_fixed_candidates(
+    ch: u32,
+    valid: [u8],
+    mut candidates: [u8; 4],
+) -> u64 {
+    let count: u64 = 0u64
+    match ch {
+        '-' => {
+            if bts_runtime.ext_valid(valid, TOK_ARROW_OPERATOR) {
+                candidates[count] = OP_ARROW
+                count += 1
+            }
+            if bts_runtime.ext_valid(valid, TOK_MINUS_THEN_WS) {
+                candidates[count] = OP_MINUS_THEN_WS
+                count += 1
+            }
+        },
+        '.' => {
+            if bts_runtime.ext_valid(valid, TOK_DOT_OPERATOR) {
+                candidates[count] = OP_DOT
+                count += 1
+            }
+        },
+        '&' => {
+            if bts_runtime.ext_valid(valid, TOK_CONJUNCTION_OPERATOR) {
+                candidates[count] = OP_CONJUNCTION
+                count += 1
+            }
+        },
+        '|' => {
+            if bts_runtime.ext_valid(valid, TOK_DISJUNCTION_OPERATOR) {
+                candidates[count] = OP_DISJUNCTION
+                count += 1
+            }
+        },
+        '?' => {
+            if bts_runtime.ext_valid(valid, TOK_NIL_COALESCING_OPERATOR)
+                || bts_runtime.ext_valid(valid, TOK_DOUBLE_OPTIONAL)
+            {
+                candidates[count] = OP_NIL_COALESCING
+                count += 1
+            }
+        },
+        '=' => {
+            if bts_runtime.ext_valid(valid, TOK_EQUAL_SIGN) {
+                candidates[count] = OP_EQUAL_SIGN
+                count += 1
+            }
+            if bts_runtime.ext_valid(valid, TOK_EQ_EQ) {
+                candidates[count] = OP_EQUALITY
+                count += 1
+            }
+        },
+        '+' => {
+            if bts_runtime.ext_valid(valid, TOK_PLUS_THEN_WS) {
+                candidates[count] = OP_PLUS_THEN_WS
+                count += 1
+            }
+        },
+        '!' => {
+            if bts_runtime.ext_valid(valid, TOK_BANG) {
+                candidates[count] = OP_BANG
+                count += 1
+            }
+        },
+        't' => {
+            if bts_runtime.ext_valid(valid, TOK_THROWS_KEYWORD) {
+                candidates[count] = OP_THROWS
+                count += 1
+            }
+        },
+        'r' => {
+            if bts_runtime.ext_valid(valid, TOK_RETHROWS_KEYWORD) {
+                candidates[count] = OP_RETHROWS
+                count += 1
+            }
+        },
+        'd' => {
+            if bts_runtime.ext_valid(valid, TOK_DEFAULT_KEYWORD) {
+                candidates[count] = OP_DEFAULT
+                count += 1
+            }
+        },
+        'w' => {
+            if bts_runtime.ext_valid(valid, TOK_WHERE_KEYWORD) {
+                candidates[count] = OP_WHERE
+                count += 1
+            }
+        },
+        'e' => {
+            if bts_runtime.ext_valid(valid, TOK_ELSE_KEYWORD) {
+                candidates[count] = OP_ELSE
+                count += 1
+            }
+        },
+        'c' => {
+            if bts_runtime.ext_valid(valid, TOK_CATCH_KEYWORD) {
+                candidates[count] = OP_CATCH
+                count += 1
+            }
+        },
+        'a' => {
+            if bts_runtime.ext_valid(valid, TOK_AS_KEYWORD) {
+                candidates[count] = OP_AS
+                count += 1
+            }
+            if bts_runtime.ext_valid(valid, TOK_AS_QUEST) {
+                candidates[count] = OP_AS_QUESTION
+                count += 1
+            }
+            if bts_runtime.ext_valid(valid, TOK_AS_BANG) {
+                candidates[count] = OP_AS_BANG
+                count += 1
+            }
+            if bts_runtime.ext_valid(valid, TOK_ASYNC_KEYWORD) {
+                candidates[count] = OP_ASYNC
+                count += 1
+            }
+        },
+        _ => {},
+    }
+    count
+}
+
+priv fn swift_is_illegal_terminator(group: u8, la: u32) -> bool {
+    if group == TERM_OPERATOR_SYMBOLS {
+        swift_is_op_symbol(la)
+    } else if group == TERM_OPERATOR_OR_DOT {
+        swift_is_op_symbol(la) || la == '.'
+    } else if group == TERM_ALPHANUMERIC {
+        swift_is_alnum(la)
+    } else {
+        !swift_is_wspace(la)
+    }
+}
+
+@derive(Copy)
+priv struct OpScanOpts {
+    priv mark_end: bool
+    priv token_is_immediate: bool
+    priv prior_char: u32
+}
+
+priv fn swift_eat_operators(
+    mut lexer: bts_runtime.ExtLexer,
+    src: [u8],
+    valid: [u8],
+    opts: OpScanOpts,
+    mut symbol_result: u16,
+) -> bool {
+    let first_char = if opts.prior_char != 0u32 { opts.prior_char } else { lexer.lookahead() }
+    let possible_custom_operator = bts_runtime.ext_valid(valid, TOK_CUSTOM_OPERATOR)
+        && swift_is_legal_custom_operator(0u64, first_char, first_char)
+    let possible_operators: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    let possible_count = swift_collect_fixed_candidates(first_char, valid, mut possible_operators)
+    if possible_count == 0u64 && !possible_custom_operator {
+        return false
+    }
+
+    let reserved_ops: [u8; 31] = [0u8; 31]
+    if possible_custom_operator {
+        let i: u64 = 0
+        while i < RESERVED_OP_COUNT {
+            let op_s = swift_reserved_op_str(i)
+            reserved_ops[i] = if swift_str_char_at(op_s, 0u64) == first_char { 1u8 } else { 0u8 }
+            i += 1
+        }
+    }
+
+    let last_examined_char = first_char
+    let str_idx: u64 = if opts.prior_char != 0u32 { 1u64 } else { 0u64 }
+    let full_match: i32 = -1i32
+
+    while true {
+        let la = lexer.lookahead()
+        let cand_idx: u64 = 0u64
+        while cand_idx < possible_count {
+            let op_idx = possible_operators[cand_idx]
+            let op_s = swift_operator_str(op_idx)
+            let expected = swift_str_char_at(op_s, str_idx)
+            if expected == 0u32 {
+                if !swift_is_illegal_terminator(swift_operator_term(op_idx), la) {
+                    full_match = op_idx.to_i32()
+                    if opts.mark_end {
+                        lexer.mark_end()
+                    }
+                }
+                possible_count -= 1u64
+                possible_operators[cand_idx] = possible_operators[possible_count]
+                continue
+            }
+            if expected != la {
+                possible_count -= 1u64
+                possible_operators[cand_idx] = possible_operators[possible_count]
+                continue
+            }
+            cand_idx += 1u64
+        }
+
+        if possible_custom_operator {
+            let i: u64 = 0
+            while i < RESERVED_OP_COUNT {
+                if reserved_ops[i] != 0u8 {
+                    let op_s = swift_reserved_op_str(i)
+                    let expected = swift_str_char_at(op_s, str_idx)
+                    if expected == 0u32 || expected != la {
+                        reserved_ops[i] = 0u8
+                    } else if swift_str_char_at(op_s, str_idx + 1u64) == 0u32 {
+                        reserved_ops[i] = 2u8
+                    }
+                }
+                i += 1
+            }
+        }
+
+        possible_custom_operator = possible_custom_operator
+            && swift_is_legal_custom_operator(str_idx, first_char, la)
+
+        let encountered_ops = possible_count
+        if encountered_ops == 0u64 {
+            if !possible_custom_operator {
+                break
+            } else if opts.mark_end && full_match == -1i32 {
+                lexer.mark_end()
+            }
+        }
+
+        last_examined_char = la
+        lexer.advance(src, false)
+        str_idx += 1u64
+
+        if encountered_ops == 0u64
+            && !swift_is_legal_custom_operator(str_idx, first_char, lexer.lookahead())
+        {
+            break
+        }
+    }
+
+    if full_match != -1i32 {
+        let fm = full_match.to_u8()
+        if fm == OP_BANG && bts_runtime.ext_valid(valid, TOK_FAKE_TRY_BANG) {
+            return false
+        }
+        let matched_sym = swift_operator_symbol(fm)
+        if matched_sym == TOK_NIL_COALESCING_OPERATOR && bts_runtime.ext_valid(valid, TOK_DOUBLE_OPTIONAL) {
+            if !opts.token_is_immediate && !bts_runtime.ext_valid(valid, TOK_NIL_COALESCING_OPERATOR) {
+                return false
+            }
+            matched_sym = if opts.token_is_immediate { TOK_DOUBLE_OPTIONAL } else { TOK_NIL_COALESCING_OPERATOR }
+        }
+        symbol_result = matched_sym
+        return true
+    }
+
+    if possible_custom_operator && !swift_any_reserved_ops(reserved_ops) {
+        if (last_examined_char != '<' || swift_is_wspace(lexer.lookahead())) && opts.mark_end {
+            lexer.mark_end()
+        }
+        symbol_result = TOK_CUSTOM_OPERATOR
+        return true
+    }
+
+    false
+}
+
+priv fn swift_eat_comment(
+    mut lexer: bts_runtime.ExtLexer,
+    src: [u8],
+    mark_end: bool,
+    mut symbol_result: u16,
+) -> ParseDirective {
+    if lexer.lookahead() != '/' {
+        return .ContinueNothingFound
+    }
+    lexer.advance(src, false)
+    if lexer.lookahead() != '*' {
+        return .ContinueSlashConsumed
+    }
+    lexer.advance(src, false)
+
+    let after_star = false
+    let nesting_depth: u32 = 1u32
+    while true {
+        let la = lexer.lookahead()
+        if la == 0u32 {
+            return .StopEndOfFile
+        } else if la == '*' {
+            lexer.advance(src, false)
+            after_star = true
+        } else if la == '/' {
+            if after_star {
+                lexer.advance(src, false)
+                after_star = false
+                nesting_depth -= 1u32
+                if nesting_depth == 0u32 {
+                    if mark_end {
+                        lexer.mark_end()
+                    }
+                    symbol_result = TOK_BLOCK_COMMENT
+                    return .StopTokenFound
+                }
+            } else {
+                lexer.advance(src, false)
+                after_star = false
+                if lexer.lookahead() == '*' {
+                    nesting_depth += 1u32
+                    lexer.advance(src, false)
+                }
+            }
+        } else {
+            lexer.advance(src, false)
+            after_star = false
+        }
+    }
+    .StopEndOfFile
+}
+
+priv fn swift_eat_whitespace(
+    mut lexer: bts_runtime.ExtLexer,
+    src: [u8],
+    valid: [u8],
+    mut symbol_result: u16,
+) -> ParseDirective {
+    let ws_directive = ParseDirective.ContinueNothingFound
+    let semi_is_valid = bts_runtime.ext_valid(valid, TOK_IMPLICIT_SEMI)
+        && bts_runtime.ext_valid(valid, TOK_EXPLICIT_SEMI)
+    let lookahead = lexer.lookahead()
+    while swift_should_treat_as_wspace(lookahead) {
+        if lookahead == ';' {
+            if semi_is_valid {
+                ws_directive = .StopTokenFound
+                lexer.advance(src, false)
+            }
+            break
+        }
+        lexer.advance(src, true)
+        lexer.mark_end()
+        if ws_directive == .ContinueNothingFound && (lookahead == '\n' || lookahead == '\r') {
+            ws_directive = .ContinueTokenFound
+        }
+        lookahead = lexer.lookahead()
+    }
+
+    if ws_directive == .ContinueTokenFound && lookahead == '/' {
+        let has_seen_single_comment = false
+        while lexer.lookahead() == '/' {
+            let comment_res: u16 = 0u16
+            let any_comment = swift_eat_comment(mut lexer, src, false, mut comment_res)
+            if any_comment == .StopTokenFound {
+                if !has_seen_single_comment {
+                    lexer.mark_end()
+                    symbol_result = comment_res
+                    return .StopTokenFound
+                }
+            } else if any_comment == .StopEndOfFile {
+                return .StopEndOfFile
+            } else if any_comment == .ContinueSlashConsumed {
+                return .ContinueSlashConsumed
+            } else if lexer.lookahead() == '/' {
+                has_seen_single_comment = true
+                while lexer.lookahead() != '\n' && lexer.lookahead() != 0u32 {
+                    lexer.advance(src, true)
+                }
+            } else if swift_is_wspace(lexer.lookahead()) {
+                return .StopNothingFound
+            }
+
+            while swift_is_wspace(lexer.lookahead()) {
+                lexer.advance(src, true)
+            }
+        }
+
+        let op_res: u16 = 0u16
+        let saw_op = swift_eat_operators(
+            mut lexer,
+            src,
+            valid,
+            OpScanOpts { mark_end: false, token_is_immediate: false, prior_char: 0u32 },
+            mut op_res,
+        )
+        if saw_op {
+            return .StopNothingFound
+        } else {
+            symbol_result = TOK_IMPLICIT_SEMI
+            ws_directive = .StopTokenFound
+        }
+    }
+
+    if ws_directive == .ContinueTokenFound {
+        if swift_is_non_consuming_cross_semi(lookahead) {
+            return .ContinueNothingFound
+        }
+    }
+
+    if semi_is_valid && ws_directive != .ContinueNothingFound {
+        let directive_is_valid = bts_runtime.ext_valid(valid, TOK_DIRECTIVE_IF)
+            || bts_runtime.ext_valid(valid, TOK_DIRECTIVE_ELSEIF)
+            || bts_runtime.ext_valid(valid, TOK_DIRECTIVE_ELSE)
+            || bts_runtime.ext_valid(valid, TOK_DIRECTIVE_ENDIF)
+        if lookahead == '#' && directive_is_valid {
+            return .ContinueNothingFound
+        }
+        symbol_result = if lookahead == ';' { TOK_EXPLICIT_SEMI } else { TOK_IMPLICIT_SEMI }
+        return ws_directive
+    }
+
+    .ContinueNothingFound
+}
+
+priv fn swift_find_compiler_directive(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> u16 {
+    let possible: [bool; 4] = [true, true, true, true]
+    let str_idx: u64 = 0u64
+    let full_match: i32 = -1i32
+    while true {
+        let la = lexer.lookahead()
+        let i: u64 = 0
+        while i < DIRECTIVE_COUNT {
+            if possible[i] {
+                let expected = swift_str_char_at(swift_directive_str(i), str_idx)
+                if expected == 0u32 {
+                    full_match = i.to_i32()
+                    lexer.mark_end()
+                }
+                if expected != la {
+                    possible[i] = false
+                }
+            }
+            i += 1
+        }
+        let match_count: u8 = 0u8
+        let j: u64 = 0
+        while j < DIRECTIVE_COUNT {
+            if possible[j] {
+                match_count += 1u8
+            }
+            j += 1
+        }
+        if match_count == 0u8 {
+            break
+        }
+        lexer.advance(src, false)
+        str_idx += 1u64
+    }
+    if full_match == -1i32 {
+        return TOK_HASH_SYMBOL
+    }
+    swift_directive_sym(full_match.to_u64())
+}
+
+priv fn swift_eat_raw_str_part(
+    mut s: SwiftScanner,
+    mut lexer: bts_runtime.ExtLexer,
+    src: [u8],
+    valid: [u8],
+    mut symbol_result: u16,
+) -> bool {
+    let hash_count = s.ongoing_raw_str_hash_count
+    if !bts_runtime.ext_valid(valid, TOK_RAW_STR_PART) {
+        return false
+    } else if hash_count == 0u32 {
+        while lexer.lookahead() == '#' {
+            hash_count += 1u32
+            lexer.advance(src, false)
+        }
+        if hash_count == 0u32 {
+            return false
+        }
+        if lexer.lookahead() == '"' {
+            lexer.advance(src, false)
+        } else if hash_count == 1u32 {
+            lexer.mark_end()
+            symbol_result = swift_find_compiler_directive(mut lexer, src)
+            return true
+        } else {
+            return false
+        }
+    } else if bts_runtime.ext_valid(valid, TOK_RAW_STR_CONTINUING_INDICATOR) {
+        // Continuing after raw string interpolation.
+    } else {
+        return false
+    }
+
+    while lexer.lookahead() != 0u32 {
+        let last_char: u8 = 0u8
+        lexer.mark_end()
+        while lexer.lookahead() != '#' && lexer.lookahead() != 0u32 {
+            last_char = (lexer.lookahead() & 0xFFu32).to_u8()
+            lexer.advance(src, false)
+            if last_char != '\\' || lexer.lookahead() == '\\' {
+                lexer.mark_end()
+            }
+        }
+        let current_hash_count: u32 = 0u32
+        while lexer.lookahead() == '#' && current_hash_count < hash_count {
+            current_hash_count += 1u32
+            lexer.advance(src, false)
+        }
+        if current_hash_count == hash_count {
+            if last_char == '\\' && lexer.lookahead() == '(' {
+                symbol_result = TOK_RAW_STR_PART
+                s.ongoing_raw_str_hash_count = hash_count
+                return true
+            } else if last_char == '"' {
+                lexer.mark_end()
+                symbol_result = TOK_RAW_STR_END_PART
+                s.ongoing_raw_str_hash_count = 0u32
+                return true
+            }
+        }
+    }
+    false
+}
+
+impl bts_runtime.ExternalScanner for SwiftScanner {
+    fn reset(mut s: SwiftScanner) {
+        s.ongoing_raw_str_hash_count = 0u32
+    }
+
+    fn serialize(s: SwiftScanner, mut buf: Vec<u8>) {
+        buf.clear()
+        let h = s.ongoing_raw_str_hash_count
+        buf.push(((h >> 24u32) & 0xFFu32).to_u8())
+        buf.push(((h >> 16u32) & 0xFFu32).to_u8())
+        buf.push(((h >> 8u32) & 0xFFu32).to_u8())
+        buf.push((h & 0xFFu32).to_u8())
+    }
+
+    fn deserialize(mut s: SwiftScanner, bytes: [u8]) {
+        if bytes.len() < 4u64 {
+            s.ongoing_raw_str_hash_count = 0u32
+            return
+        }
+        let h = (bytes[0u64].to_u32() << 24u32)
+            | (bytes[1u64].to_u32() << 16u32)
+            | (bytes[2u64].to_u32() << 8u32)
+            | bytes[3u64].to_u32()
+        s.ongoing_raw_str_hash_count = h
+    }
+
+    fn scan(mut s: SwiftScanner, valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+        let token_is_immediate = !swift_should_treat_as_wspace(lexer.lookahead())
+        let ws_result: u16 = 0u16
+        let ws_directive = swift_eat_whitespace(mut lexer, src, valid_symbols, mut ws_result)
+        if ws_directive == .StopTokenFound {
+            lexer.set_result_symbol(ws_result)
+            return true
+        }
+        if ws_directive == .StopNothingFound || ws_directive == .StopEndOfFile {
+            return false
+        }
+
+        let has_ws_result = ws_directive == .ContinueTokenFound
+
+        let comment_result: u16 = 0u16
+        let comment = if ws_directive == .ContinueSlashConsumed {
+            ws_directive
+        } else {
+            swift_eat_comment(mut lexer, src, true, mut comment_result)
+        }
+        if comment == .StopTokenFound {
+            lexer.mark_end()
+            lexer.set_result_symbol(comment_result)
+            return true
+        }
+        if comment == .StopEndOfFile {
+            return false
+        }
+
+        let op_result: u16 = 0u16
+        let prior: u32 = if comment == .ContinueSlashConsumed { '/' } else { 0u32 }
+        let saw_op = swift_eat_operators(
+            mut lexer,
+            src,
+            valid_symbols,
+            OpScanOpts { mark_end: !has_ws_result, token_is_immediate: token_is_immediate, prior_char: prior },
+            mut op_result,
+        )
+        if saw_op && (!has_ws_result || swift_is_cross_semi_token(op_result)) {
+            lexer.set_result_symbol(op_result)
+            if has_ws_result {
+                lexer.mark_end()
+            }
+            return true
+        }
+        if has_ws_result {
+            lexer.set_result_symbol(ws_result)
+            return true
+        }
+
+        let raw_result: u16 = 0u16
+        if swift_eat_raw_str_part(mut s, mut lexer, src, valid_symbols, mut raw_result) {
+            lexer.set_result_symbol(raw_result)
+            return true
+        }
+        false
+    }
+}

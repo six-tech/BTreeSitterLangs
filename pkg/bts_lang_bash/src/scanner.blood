@@ -1,0 +1,1234 @@
+/// Pure-Blood stateful external scanner for Bash (`tree-sitter/tree-sitter-bash` `v0.25.1`, 29 external tokens, `caps: []`).
+namespace bts_lang_bash
+
+priv const TOK_HEREDOC_START: u16 = 0u16
+priv const TOK_SIMPLE_HEREDOC_BODY: u16 = 1u16
+priv const TOK_HEREDOC_BODY_BEGINNING: u16 = 2u16
+priv const TOK_HEREDOC_CONTENT: u16 = 3u16
+priv const TOK_HEREDOC_END: u16 = 4u16
+priv const TOK_FILE_DESCRIPTOR: u16 = 5u16
+priv const TOK_EMPTY_VALUE: u16 = 6u16
+priv const TOK_CONCAT: u16 = 7u16
+priv const TOK_VARIABLE_NAME: u16 = 8u16
+priv const TOK_TEST_OPERATOR: u16 = 9u16
+priv const TOK_REGEX: u16 = 10u16
+priv const TOK_REGEX_NO_SLASH: u16 = 11u16
+priv const TOK_REGEX_NO_SPACE: u16 = 12u16
+priv const TOK_EXPANSION_WORD: u16 = 13u16
+priv const TOK_EXTGLOB_PATTERN: u16 = 14u16
+priv const TOK_BARE_DOLLAR: u16 = 15u16
+priv const TOK_BRACE_START: u16 = 16u16
+priv const TOK_IMMEDIATE_DOUBLE_HASH: u16 = 17u16
+priv const TOK_EXTERNAL_EXPANSION_SYM_HASH: u16 = 18u16
+priv const TOK_EXTERNAL_EXPANSION_SYM_BANG: u16 = 19u16
+priv const TOK_EXTERNAL_EXPANSION_SYM_EQUAL: u16 = 20u16
+priv const TOK_CLOSING_BRACE: u16 = 21u16
+priv const TOK_CLOSING_BRACKET: u16 = 22u16
+priv const TOK_HEREDOC_ARROW: u16 = 23u16
+priv const TOK_HEREDOC_ARROW_DASH: u16 = 24u16
+priv const TOK_NEWLINE: u16 = 25u16
+priv const TOK_OPENING_PAREN: u16 = 26u16
+priv const TOK_ESAC: u16 = 27u16
+priv const TOK_ERROR_RECOVERY: u16 = 28u16
+
+priv const MAX_SERIALIZED_BYTES: u64 = 65535u64
+
+priv struct Heredoc {
+    priv is_raw: bool
+    priv started: bool
+    priv allows_indent: bool
+    priv delimiter: Vec<u8>
+    priv current_leading_word: Vec<u8>
+}
+
+priv fn heredoc_new() -> Heredoc {
+    Heredoc {
+        is_raw: false,
+        started: false,
+        allows_indent: false,
+        delimiter: [],
+        current_leading_word: [],
+    }
+}
+
+/// Stateful pure-Blood external scanner for Bash (heredoc stack, extglob, regex, expansion word).
+pub struct BashScanner {
+    priv last_glob_paren_depth: u8
+    priv ext_was_in_double_quote: bool
+    priv ext_saw_outside_quote: bool
+    priv heredocs: Vec<Heredoc>
+}
+
+/// Construct a fresh `BashScanner` in start-of-file state.
+pub fn BashScanner.new() -> BashScanner {
+    BashScanner {
+        last_glob_paren_depth: 0u8,
+        ext_was_in_double_quote: false,
+        ext_saw_outside_quote: false,
+        heredocs: [],
+    }
+}
+
+priv fn bash_is_wspace(c: u32) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11u32 || c == 12u32
+}
+
+priv fn bash_is_alpha(c: u32) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+priv fn bash_is_digit(c: u32) -> bool {
+    c >= '0' && c <= '9'
+}
+
+priv fn bash_is_alnum(c: u32) -> bool {
+    bash_is_alpha(c) || bash_is_digit(c)
+}
+
+priv fn bash_in_error_recovery(valid: [u8]) -> bool {
+    bts_runtime.ext_valid(valid, TOK_ERROR_RECOVERY)
+}
+
+priv fn bash_reset_heredoc(mut h: Heredoc) {
+    h.is_raw = false
+    h.started = false
+    h.allows_indent = false
+    h.delimiter.clear()
+    h.current_leading_word.clear()
+}
+
+priv fn bash_advance_word(mut lexer: bts_runtime.ExtLexer, src: [u8], mut unquoted: Vec<u8>) -> bool {
+    let empty = true
+    let quote: u32 = 0u32
+    if lexer.lookahead() == '\'' || lexer.lookahead() == '"' {
+        quote = lexer.lookahead()
+        lexer.advance(src, false)
+    }
+
+    while lexer.lookahead() != 0u32 {
+        let la = lexer.lookahead()
+        if quote != 0u32 {
+            if la == quote || la == '\r' || la == '\n' {
+                break
+            }
+        } else if bash_is_wspace(la) {
+            break
+        }
+        if la == '\\' {
+            lexer.advance(src, false)
+            if lexer.lookahead() == 0u32 {
+                return false
+            }
+        }
+        empty = false
+        unquoted.push((lexer.lookahead() & 0xFFu32).to_u8())
+        lexer.advance(src, false)
+    }
+
+    if quote != 0u32 && lexer.lookahead() == quote {
+        lexer.advance(src, false)
+    }
+    !empty
+}
+
+priv fn bash_scan_bare_dollar(mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    while bash_is_wspace(lexer.lookahead()) && lexer.lookahead() != '\n' && !lexer.eof() {
+        lexer.advance(src, true)
+    }
+    if lexer.lookahead() == '$' {
+        lexer.advance(src, false)
+        lexer.set_result_symbol(TOK_BARE_DOLLAR)
+        lexer.mark_end()
+        return bash_is_wspace(lexer.lookahead()) || lexer.eof() || lexer.lookahead() == '"'
+    }
+    false
+}
+
+priv fn bash_scan_heredoc_start(mut h: Heredoc, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    while bash_is_wspace(lexer.lookahead()) {
+        lexer.advance(src, true)
+    }
+    lexer.set_result_symbol(TOK_HEREDOC_START)
+    let la = lexer.lookahead()
+    h.is_raw = la == '\'' || la == '"' || la == '\\'
+    h.delimiter.clear()
+    let found = bash_advance_word(mut lexer, src, mut h.delimiter)
+    if !found {
+        h.delimiter.clear()
+        return false
+    }
+    true
+}
+
+priv fn bash_scan_heredoc_end_ident(mut h: Heredoc, mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+    h.current_leading_word.clear()
+    let dlen = h.delimiter.len()
+    if dlen == 0u64 {
+        return false
+    }
+    let idx: u64 = 0u64
+    while idx < dlen && lexer.lookahead() != 0u32 && lexer.lookahead() != '\n' {
+        let want = h.delimiter[idx].to_u32()
+        if want != lexer.lookahead() {
+            break
+        }
+        h.current_leading_word.push((lexer.lookahead() & 0xFFu32).to_u8())
+        lexer.advance(src, false)
+        idx += 1u64
+    }
+    h.current_leading_word.len() == dlen && h.current_leading_word.view_of().eq(h.delimiter.view_of())
+}
+
+priv fn bash_scan_heredoc_content(
+    mut s: BashScanner,
+    mut lexer: bts_runtime.ExtLexer,
+    src: [u8],
+    middle_type: u16,
+    end_type: u16,
+) -> bool {
+    let did_advance = false
+    let last_idx = s.heredocs.len() - 1u64
+
+    while true {
+        let la = lexer.lookahead()
+        if la == 0u32 {
+            if lexer.eof() && did_advance {
+                bash_reset_heredoc(mut s.heredocs[last_idx])
+                lexer.set_result_symbol(end_type)
+                return true
+            }
+            return false
+        } else if la == '\\' {
+            did_advance = true
+            lexer.advance(src, false)
+            lexer.advance(src, false)
+        } else if la == '$' {
+            if s.heredocs[last_idx].is_raw {
+                did_advance = true
+                lexer.advance(src, false)
+            } else if did_advance {
+                lexer.mark_end()
+                lexer.set_result_symbol(middle_type)
+                s.heredocs[last_idx].started = true
+                lexer.advance(src, false)
+                let next = lexer.lookahead()
+                if bash_is_alpha(next) || next == '{' || next == '(' {
+                    return true
+                }
+            } else if middle_type == TOK_HEREDOC_BODY_BEGINNING && lexer.get_column(src) == 0u32 {
+                lexer.set_result_symbol(middle_type)
+                s.heredocs[last_idx].started = true
+                return true
+            } else {
+                return false
+            }
+        } else if la == '\n' {
+            if !did_advance {
+                lexer.advance(src, true)
+            } else {
+                lexer.advance(src, false)
+            }
+            did_advance = true
+            if s.heredocs[last_idx].allows_indent {
+                while bash_is_wspace(lexer.lookahead()) {
+                    lexer.advance(src, false)
+                }
+            }
+            let rsym = if s.heredocs[last_idx].started { middle_type } else { end_type }
+            lexer.set_result_symbol(rsym)
+            lexer.mark_end()
+            if bash_scan_heredoc_end_ident(mut s.heredocs[last_idx], mut lexer, src) {
+                if lexer.result_symbol == TOK_HEREDOC_END {
+                    s.heredocs.truncate(last_idx)
+                }
+                return true
+            }
+        } else {
+            if lexer.get_column(src) == 0u32 {
+                while bash_is_wspace(lexer.lookahead()) {
+                    if did_advance {
+                        lexer.advance(src, false)
+                    } else {
+                        lexer.advance(src, true)
+                    }
+                }
+                if end_type != TOK_SIMPLE_HEREDOC_BODY {
+                    lexer.set_result_symbol(middle_type)
+                    if bash_scan_heredoc_end_ident(mut s.heredocs[last_idx], mut lexer, src) {
+                        return true
+                    }
+                }
+                if end_type == TOK_SIMPLE_HEREDOC_BODY {
+                    lexer.set_result_symbol(end_type)
+                    lexer.mark_end()
+                    if bash_scan_heredoc_end_ident(mut s.heredocs[last_idx], mut lexer, src) {
+                        return true
+                    }
+                }
+            }
+            did_advance = true
+            lexer.advance(src, false)
+        }
+    }
+    false
+}
+
+@derive(Copy, std.Eq)
+priv enum BashTailPhase {
+    Regex
+    Extglob
+    ExpansionWord
+    BraceStart
+}
+
+priv fn bash_scan_regex(valid: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> Option<bool> {
+    let v_re = bts_runtime.ext_valid(valid, TOK_REGEX)
+    let v_noslash = bts_runtime.ext_valid(valid, TOK_REGEX_NO_SLASH)
+    let v_nospace = bts_runtime.ext_valid(valid, TOK_REGEX_NO_SPACE)
+    if !((v_re || v_noslash || v_nospace) && !bash_in_error_recovery(valid)) {
+        return .None
+    }
+    if v_re || v_nospace {
+        while bash_is_wspace(lexer.lookahead()) {
+            lexer.advance(src, true)
+        }
+    }
+    let la0 = lexer.lookahead()
+    let allowed = (la0 != '"' && la0 != '\'')
+        || ((la0 == '$' || la0 == '\'') && v_noslash)
+        || (la0 == '\'' && v_nospace)
+    if !allowed {
+        return .None
+    }
+
+    if la0 == '$' && v_noslash {
+        lexer.mark_end()
+        lexer.advance(src, false)
+        if lexer.lookahead() == '(' {
+            return .Some(false)
+        }
+    }
+
+    lexer.mark_end()
+
+    let done = false
+    let advanced_once = false
+    let found_non_alnum = false
+    let last_was_escape = false
+    let in_single_quote = false
+    let paren_depth: u32 = 0u32
+    let bracket_depth: u32 = 0u32
+    let brace_depth: u32 = 0u32
+
+    while !done {
+        if in_single_quote && lexer.lookahead() == '\'' {
+            in_single_quote = false
+            lexer.advance(src, false)
+            lexer.mark_end()
+        }
+        let ch = lexer.lookahead()
+        if ch == '\\' {
+            last_was_escape = true
+        } else if ch == 0u32 {
+            return .Some(false)
+        } else if ch == '(' {
+            paren_depth += 1u32
+            last_was_escape = false
+        } else if ch == '[' {
+            bracket_depth += 1u32
+            last_was_escape = false
+        } else if ch == '{' {
+            if !last_was_escape {
+                brace_depth += 1u32
+            }
+            last_was_escape = false
+        } else if ch == ')' {
+            if paren_depth == 0u32 {
+                done = true
+            } else {
+                paren_depth -= 1u32
+            }
+            last_was_escape = false
+        } else if ch == ']' {
+            if bracket_depth == 0u32 {
+                done = true
+            } else {
+                bracket_depth -= 1u32
+            }
+            last_was_escape = false
+        } else if ch == '}' {
+            if brace_depth == 0u32 {
+                done = true
+            } else {
+                brace_depth -= 1u32
+            }
+            last_was_escape = false
+        } else if ch == '\'' {
+            in_single_quote = !in_single_quote
+            lexer.advance(src, false)
+            advanced_once = true
+            last_was_escape = false
+            continue
+        } else {
+            last_was_escape = false
+        }
+
+        if !done {
+            if v_re {
+                let was_space = !in_single_quote && bash_is_wspace(lexer.lookahead())
+                lexer.advance(src, false)
+                advanced_once = true
+                if !was_space || paren_depth > 0u32 {
+                    lexer.mark_end()
+                }
+            } else if v_noslash {
+                if lexer.lookahead() == '/' {
+                    lexer.mark_end()
+                    lexer.set_result_symbol(TOK_REGEX_NO_SLASH)
+                    return .Some(advanced_once)
+                }
+                if lexer.lookahead() == '\\' {
+                    lexer.advance(src, false)
+                    advanced_once = true
+                    if !lexer.eof() && lexer.lookahead() != '[' && lexer.lookahead() != '/' {
+                        lexer.advance(src, false)
+                        lexer.mark_end()
+                    }
+                } else {
+                    let was_space = !in_single_quote && bash_is_wspace(lexer.lookahead())
+                    lexer.advance(src, false)
+                    advanced_once = true
+                    if !was_space {
+                        lexer.mark_end()
+                    }
+                }
+            } else if v_nospace {
+                if lexer.lookahead() == '\\' {
+                    found_non_alnum = true
+                    lexer.advance(src, false)
+                    if !lexer.eof() {
+                        lexer.advance(src, false)
+                    }
+                } else if lexer.lookahead() == '$' {
+                    lexer.mark_end()
+                    lexer.advance(src, false)
+                    if lexer.lookahead() == '(' {
+                        return .Some(false)
+                    }
+                    if bash_is_wspace(lexer.lookahead()) {
+                        lexer.set_result_symbol(TOK_REGEX_NO_SPACE)
+                        lexer.mark_end()
+                        return .Some(true)
+                    }
+                } else {
+                    let was_space = !in_single_quote && bash_is_wspace(lexer.lookahead())
+                    if was_space && paren_depth == 0u32 {
+                        lexer.mark_end()
+                        lexer.set_result_symbol(TOK_REGEX_NO_SPACE)
+                        return .Some(found_non_alnum)
+                    }
+                    let c2 = lexer.lookahead()
+                    if !bash_is_alnum(c2) && c2 != '$' && c2 != '-' && c2 != '_' {
+                        found_non_alnum = true
+                    }
+                    lexer.advance(src, false)
+                }
+            }
+        }
+    }
+
+    let sym = if v_noslash {
+        TOK_REGEX_NO_SLASH
+    } else if v_nospace {
+        TOK_REGEX_NO_SPACE
+    } else {
+        TOK_REGEX
+    }
+    lexer.set_result_symbol(sym)
+    if v_re && !advanced_once {
+        return .Some(false)
+    }
+    .Some(true)
+}
+
+priv fn bash_scan_extglob(mut s: BashScanner, valid: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> Option<bool> {
+    if !(bts_runtime.ext_valid(valid, TOK_EXTGLOB_PATTERN) && !bash_in_error_recovery(valid)) {
+        return .None
+    }
+    while bash_is_wspace(lexer.lookahead()) {
+        lexer.advance(src, true)
+    }
+    let la = lexer.lookahead()
+    let starts = la == '?' || la == '*' || la == '+' || la == '@' || la == '!' || la == '-'
+        || la == ')' || la == '\\' || la == '.' || la == '[' || bash_is_alpha(la)
+    if !starts {
+        s.last_glob_paren_depth = 0u8
+        return .Some(false)
+    }
+
+    if lexer.lookahead() == '\\' {
+        lexer.advance(src, false)
+        let nx = lexer.lookahead()
+        if (bash_is_wspace(nx) || nx == '"') && nx != '\r' && nx != '\n' {
+            lexer.advance(src, false)
+        } else {
+            return .Some(false)
+        }
+    }
+
+    if lexer.lookahead() == ')' && s.last_glob_paren_depth == 0u8 {
+        lexer.mark_end()
+        lexer.advance(src, false)
+        if bash_is_wspace(lexer.lookahead()) {
+            return .Some(false)
+        }
+    }
+
+    lexer.mark_end()
+    let was_non_alpha = !bash_is_alpha(lexer.lookahead())
+    if lexer.lookahead() != '[' {
+        if lexer.lookahead() == 'e' {
+            lexer.mark_end()
+            lexer.advance(src, false)
+            if lexer.lookahead() == 's' {
+                lexer.advance(src, false)
+                if lexer.lookahead() == 'a' {
+                    lexer.advance(src, false)
+                    if lexer.lookahead() == 'c' {
+                        lexer.advance(src, false)
+                        if bash_is_wspace(lexer.lookahead()) {
+                            return .Some(false)
+                        }
+                    }
+                }
+            }
+        } else {
+            lexer.advance(src, false)
+        }
+    }
+
+    if lexer.lookahead() == '-' {
+        lexer.mark_end()
+        lexer.advance(src, false)
+        while bash_is_alnum(lexer.lookahead()) {
+            lexer.advance(src, false)
+        }
+        let c = lexer.lookahead()
+        if c == ')' || c == '\\' || c == '.' {
+            return .Some(false)
+        }
+        lexer.mark_end()
+    }
+
+    if lexer.lookahead() == ')' && s.last_glob_paren_depth == 0u8 {
+        lexer.mark_end()
+        lexer.advance(src, false)
+        if bash_is_wspace(lexer.lookahead()) {
+            lexer.set_result_symbol(TOK_EXTGLOB_PATTERN)
+            return .Some(was_non_alpha)
+        }
+    }
+
+    if bash_is_wspace(lexer.lookahead()) {
+        lexer.mark_end()
+        lexer.set_result_symbol(TOK_EXTGLOB_PATTERN)
+        s.last_glob_paren_depth = 0u8
+        return .Some(true)
+    }
+
+    if lexer.lookahead() == '$' {
+        lexer.mark_end()
+        lexer.advance(src, false)
+        if lexer.lookahead() == '{' || lexer.lookahead() == '(' {
+            lexer.set_result_symbol(TOK_EXTGLOB_PATTERN)
+            return .Some(true)
+        }
+    }
+
+    if lexer.lookahead() == '|' {
+        lexer.mark_end()
+        lexer.advance(src, false)
+        lexer.set_result_symbol(TOK_EXTGLOB_PATTERN)
+        return .Some(true)
+    }
+
+    let c0 = lexer.lookahead()
+    if !bash_is_alnum(c0) && c0 != '(' && c0 != '"' && c0 != '[' && c0 != '?'
+        && c0 != '/' && c0 != '\\' && c0 != '_' && c0 != '*'
+    {
+        return .Some(false)
+    }
+
+    let done = false
+    let saw_non_alphadot = was_non_alpha
+    let paren_depth: u32 = s.last_glob_paren_depth.to_u32()
+    let bracket_depth: u32 = 0u32
+    let brace_depth: u32 = 0u32
+
+    while !done {
+        let ch = lexer.lookahead()
+        if ch == 0u32 {
+            return .Some(false)
+        } else if ch == '(' {
+            paren_depth += 1u32
+        } else if ch == '[' {
+            bracket_depth += 1u32
+        } else if ch == '{' {
+            brace_depth += 1u32
+        } else if ch == ')' {
+            if paren_depth == 0u32 {
+                done = true
+            } else {
+                paren_depth -= 1u32
+            }
+        } else if ch == ']' {
+            if bracket_depth == 0u32 {
+                done = true
+            } else {
+                bracket_depth -= 1u32
+            }
+        } else if ch == '}' {
+            if brace_depth == 0u32 {
+                done = true
+            } else {
+                brace_depth -= 1u32
+            }
+        }
+
+        if lexer.lookahead() == '|' {
+            lexer.mark_end()
+            lexer.advance(src, false)
+            if paren_depth == 0u32 && bracket_depth == 0u32 && brace_depth == 0u32 {
+                lexer.set_result_symbol(TOK_EXTGLOB_PATTERN)
+                return .Some(true)
+            }
+        }
+
+        if !done {
+            let was_space = bash_is_wspace(lexer.lookahead())
+            if lexer.lookahead() == '$' {
+                lexer.mark_end()
+                let cur = lexer.lookahead()
+                if !bash_is_alpha(cur) && cur != '.' && cur != '\\' {
+                    saw_non_alphadot = true
+                }
+                lexer.advance(src, false)
+                if lexer.lookahead() == '(' || lexer.lookahead() == '{' {
+                    lexer.set_result_symbol(TOK_EXTGLOB_PATTERN)
+                    s.last_glob_paren_depth = (paren_depth & 0xFFu32).to_u8()
+                    return .Some(saw_non_alphadot)
+                }
+            }
+            if was_space {
+                lexer.mark_end()
+                lexer.set_result_symbol(TOK_EXTGLOB_PATTERN)
+                s.last_glob_paren_depth = 0u8
+                return .Some(saw_non_alphadot)
+            }
+            if lexer.lookahead() == '"' {
+                lexer.mark_end()
+                lexer.set_result_symbol(TOK_EXTGLOB_PATTERN)
+                s.last_glob_paren_depth = 0u8
+                return .Some(saw_non_alphadot)
+            }
+            if lexer.lookahead() == '\\' {
+                let cur = lexer.lookahead()
+                if !bash_is_alpha(cur) && cur != '.' && cur != '\\' {
+                    saw_non_alphadot = true
+                }
+                lexer.advance(src, false)
+                if bash_is_wspace(lexer.lookahead()) || lexer.lookahead() == '"' {
+                    lexer.advance(src, false)
+                }
+            } else {
+                let cur = lexer.lookahead()
+                if !bash_is_alpha(cur) && cur != '.' && cur != '\\' {
+                    saw_non_alphadot = true
+                }
+                lexer.advance(src, false)
+            }
+            if !was_space {
+                lexer.mark_end()
+            }
+        }
+    }
+
+    lexer.set_result_symbol(TOK_EXTGLOB_PATTERN)
+    s.last_glob_paren_depth = 0u8
+    .Some(saw_non_alphadot)
+}
+
+priv fn bash_scan_expansion_word(valid: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> Option<bool> {
+    if !bts_runtime.ext_valid(valid, TOK_EXPANSION_WORD) {
+        return .None
+    }
+    let advanced_once = false
+    let advance_once_space = false
+    while true {
+        if lexer.lookahead() == '"' {
+            return .Some(false)
+        }
+        if lexer.lookahead() == '$' {
+            lexer.mark_end()
+            lexer.advance(src, false)
+            let nx = lexer.lookahead()
+            if nx == '{' || nx == '(' || nx == '\'' || bash_is_alnum(nx) {
+                lexer.set_result_symbol(TOK_EXPANSION_WORD)
+                return .Some(advanced_once)
+            }
+            advanced_once = true
+        }
+        if lexer.lookahead() == '}' {
+            lexer.mark_end()
+            lexer.set_result_symbol(TOK_EXPANSION_WORD)
+            return .Some(advanced_once || advance_once_space)
+        }
+        if lexer.lookahead() == '(' && !(advanced_once || advance_once_space) {
+            lexer.mark_end()
+            lexer.advance(src, false)
+            while lexer.lookahead() != ')' && !lexer.eof() {
+                if lexer.lookahead() == '$' {
+                    lexer.mark_end()
+                    lexer.advance(src, false)
+                    let nx = lexer.lookahead()
+                    if nx == '{' || nx == '(' || nx == '\'' || bash_is_alnum(nx) {
+                        lexer.set_result_symbol(TOK_EXPANSION_WORD)
+                        return .Some(advanced_once)
+                    }
+                    advanced_once = true
+                } else {
+                    let sp = bash_is_wspace(lexer.lookahead())
+                    advanced_once = advanced_once || !sp
+                    advance_once_space = advance_once_space || sp
+                    lexer.advance(src, false)
+                }
+            }
+            lexer.mark_end()
+            if lexer.lookahead() == ')' {
+                advanced_once = true
+                lexer.advance(src, false)
+                lexer.mark_end()
+                if lexer.lookahead() == '}' {
+                    return .Some(false)
+                }
+            } else {
+                return .Some(false)
+            }
+        }
+        if lexer.lookahead() == '\'' {
+            return .Some(false)
+        }
+        if lexer.eof() {
+            return .Some(false)
+        }
+        let sp = bash_is_wspace(lexer.lookahead())
+        advanced_once = advanced_once || !sp
+        advance_once_space = advance_once_space || sp
+        lexer.advance(src, false)
+    }
+    .Some(false)
+}
+
+priv fn bash_scan_brace_start(valid: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> Option<bool> {
+    if !(bts_runtime.ext_valid(valid, TOK_BRACE_START) && !bash_in_error_recovery(valid)) {
+        return .None
+    }
+    while bash_is_wspace(lexer.lookahead()) {
+        lexer.advance(src, true)
+    }
+    if lexer.lookahead() != '{' {
+        return .Some(false)
+    }
+    lexer.advance(src, false)
+    lexer.mark_end()
+    while bash_is_digit(lexer.lookahead()) {
+        lexer.advance(src, false)
+    }
+    if lexer.lookahead() != '.' {
+        return .Some(false)
+    }
+    lexer.advance(src, false)
+    if lexer.lookahead() != '.' {
+        return .Some(false)
+    }
+    lexer.advance(src, false)
+    while bash_is_digit(lexer.lookahead()) {
+        lexer.advance(src, false)
+    }
+    if lexer.lookahead() != '}' {
+        return .Some(false)
+    }
+    lexer.set_result_symbol(TOK_BRACE_START)
+    .Some(true)
+}
+
+priv fn bash_run_tail(
+    mut s: BashScanner,
+    start: BashTailPhase,
+    valid: [u8],
+    mut lexer: bts_runtime.ExtLexer,
+    src: [u8],
+) -> bool {
+    if start == .Regex {
+        if bash_scan_regex(valid, mut lexer, src) is .Some(res) {
+            return res
+        }
+    }
+    if start == .Regex || start == .Extglob {
+        if bash_scan_extglob(mut s, valid, mut lexer, src) is .Some(res) {
+            return res
+        }
+    }
+    if start == .Regex || start == .Extglob || start == .ExpansionWord {
+        if bash_scan_expansion_word(valid, mut lexer, src) is .Some(res) {
+            return res
+        }
+    }
+    if bash_scan_brace_start(valid, mut lexer, src) is .Some(res) {
+        return res
+    }
+    false
+}
+
+impl bts_runtime.ExternalScanner for BashScanner {
+    fn reset(mut s: BashScanner) {
+        s.last_glob_paren_depth = 0u8
+        s.ext_was_in_double_quote = false
+        s.ext_saw_outside_quote = false
+        s.heredocs.clear()
+    }
+
+    fn serialize(s: BashScanner, mut buf: Vec<u8>) {
+        buf.clear()
+        let hcount = if s.heredocs.len() > 255u64 { 255u64 } else { s.heredocs.len() }
+        buf.push(s.last_glob_paren_depth)
+        buf.push(if s.ext_was_in_double_quote { 1u8 } else { 0u8 })
+        buf.push(if s.ext_saw_outside_quote { 1u8 } else { 0u8 })
+        buf.push(hcount.to_u8())
+
+        let i: u64 = 0u64
+        while i < hcount {
+            let dlen = s.heredocs[i].delimiter.len()
+            if buf.len() + 3u64 + 4u64 + dlen >= MAX_SERIALIZED_BYTES {
+                buf.clear()
+                return
+            }
+            buf.push(if s.heredocs[i].is_raw { 1u8 } else { 0u8 })
+            buf.push(if s.heredocs[i].started { 1u8 } else { 0u8 })
+            buf.push(if s.heredocs[i].allows_indent { 1u8 } else { 0u8 })
+            let d32 = dlen.to_u32()
+            buf.push((d32 & 0xFFu32).to_u8())
+            buf.push(((d32 >> 8u32) & 0xFFu32).to_u8())
+            buf.push(((d32 >> 16u32) & 0xFFu32).to_u8())
+            buf.push(((d32 >> 24u32) & 0xFFu32).to_u8())
+            if dlen > 0u64 {
+                buf.push_bytes(s.heredocs[i].delimiter.view_of())
+            }
+            i += 1u64
+        }
+    }
+
+    fn deserialize(mut s: BashScanner, bytes: [u8]) {
+        s.last_glob_paren_depth = 0u8
+        s.ext_was_in_double_quote = false
+        s.ext_saw_outside_quote = false
+        s.heredocs.clear()
+        if bytes.len() < 4u64 {
+            return
+        }
+        let pos: u64 = 0u64
+        s.last_glob_paren_depth = bytes[pos]; pos += 1u64
+        s.ext_was_in_double_quote = bytes[pos] != 0u8; pos += 1u64
+        s.ext_saw_outside_quote = bytes[pos] != 0u8; pos += 1u64
+        let hcount = bytes[pos].to_u64(); pos += 1u64
+
+        let i: u64 = 0u64
+        while i < hcount && pos + 7u64 <= bytes.len() {
+            let h = heredoc_new()
+            h.is_raw = bytes[pos] != 0u8; pos += 1u64
+            h.started = bytes[pos] != 0u8; pos += 1u64
+            h.allows_indent = bytes[pos] != 0u8; pos += 1u64
+            let dlen = (bytes[pos].to_u64())
+                | (bytes[pos + 1u64].to_u64() << 8u64)
+                | (bytes[pos + 2u64].to_u64() << 16u64)
+                | (bytes[pos + 3u64].to_u64() << 24u64)
+            pos += 4u64
+            if pos + dlen > bytes.len() {
+                break
+            }
+            if dlen > 0u64 {
+                h.delimiter.push_bytes(bytes[pos..pos + dlen])
+                pos += dlen
+            }
+            s.heredocs.push(move h)
+            i += 1u64
+        }
+    }
+
+    fn scan(mut s: BashScanner, valid_symbols: [u8], mut lexer: bts_runtime.ExtLexer, src: [u8]) -> bool {
+        let in_err = bash_in_error_recovery(valid_symbols)
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_CONCAT) && !in_err {
+            let la = lexer.lookahead()
+            let blocked = la == 0u32 || bash_is_wspace(la) || la == '>' || la == '<'
+                || la == ')' || la == '(' || la == ';' || la == '&' || la == '|'
+                || (la == '}' && bts_runtime.ext_valid(valid_symbols, TOK_CLOSING_BRACE))
+                || (la == ']' && bts_runtime.ext_valid(valid_symbols, TOK_CLOSING_BRACKET))
+            if !blocked {
+                lexer.set_result_symbol(TOK_CONCAT)
+                if la == '`' {
+                    lexer.mark_end()
+                    lexer.advance(src, false)
+                    while lexer.lookahead() != '`' && !lexer.eof() {
+                        lexer.advance(src, false)
+                    }
+                    if lexer.eof() {
+                        return false
+                    }
+                    if lexer.lookahead() == '`' {
+                        lexer.advance(src, false)
+                    }
+                    return bash_is_wspace(lexer.lookahead()) || lexer.eof()
+                }
+                if la == '\\' {
+                    lexer.mark_end()
+                    lexer.advance(src, false)
+                    let nx = lexer.lookahead()
+                    if nx == '"' || nx == '\'' || nx == '\\' {
+                        return true
+                    }
+                    if lexer.eof() {
+                        return false
+                    }
+                } else {
+                    return true
+                }
+            }
+            if bash_is_wspace(lexer.lookahead())
+                && bts_runtime.ext_valid(valid_symbols, TOK_CLOSING_BRACE)
+                && !bts_runtime.ext_valid(valid_symbols, TOK_EXPANSION_WORD)
+            {
+                lexer.set_result_symbol(TOK_CONCAT)
+                return true
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_IMMEDIATE_DOUBLE_HASH) && !in_err {
+            if lexer.lookahead() == '#' {
+                lexer.mark_end()
+                lexer.advance(src, false)
+                if lexer.lookahead() == '#' {
+                    lexer.advance(src, false)
+                    if lexer.lookahead() != '}' {
+                        lexer.set_result_symbol(TOK_IMMEDIATE_DOUBLE_HASH)
+                        lexer.mark_end()
+                        return true
+                    }
+                }
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_EXTERNAL_EXPANSION_SYM_HASH) && !in_err {
+            let la = lexer.lookahead()
+            if la == '#' || la == '=' || la == '!' {
+                let sym = if la == '#' {
+                    TOK_EXTERNAL_EXPANSION_SYM_HASH
+                } else if la == '!' {
+                    TOK_EXTERNAL_EXPANSION_SYM_BANG
+                } else {
+                    TOK_EXTERNAL_EXPANSION_SYM_EQUAL
+                }
+                lexer.set_result_symbol(sym)
+                lexer.advance(src, false)
+                lexer.mark_end()
+                while lexer.lookahead() == '#' || lexer.lookahead() == '=' || lexer.lookahead() == '!' {
+                    lexer.advance(src, false)
+                }
+                while bash_is_wspace(lexer.lookahead()) {
+                    lexer.advance(src, true)
+                }
+                return lexer.lookahead() == '}'
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_EMPTY_VALUE) {
+            let la = lexer.lookahead()
+            if bash_is_wspace(la) || lexer.eof() || la == ';' || la == '&' {
+                lexer.set_result_symbol(TOK_EMPTY_VALUE)
+                return true
+            }
+        }
+
+        if (bts_runtime.ext_valid(valid_symbols, TOK_HEREDOC_BODY_BEGINNING)
+            || bts_runtime.ext_valid(valid_symbols, TOK_SIMPLE_HEREDOC_BODY))
+            && s.heredocs.len() > 0u64
+            && !s.heredocs[s.heredocs.len() - 1u64].started
+            && !in_err
+        {
+            return bash_scan_heredoc_content(
+                mut s,
+                mut lexer,
+                src,
+                TOK_HEREDOC_BODY_BEGINNING,
+                TOK_SIMPLE_HEREDOC_BODY,
+            )
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_HEREDOC_END) && s.heredocs.len() > 0u64 {
+            let last_idx = s.heredocs.len() - 1u64
+            if bash_scan_heredoc_end_ident(mut s.heredocs[last_idx], mut lexer, src) {
+                s.heredocs.truncate(last_idx)
+                lexer.set_result_symbol(TOK_HEREDOC_END)
+                return true
+            }
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_HEREDOC_CONTENT)
+            && s.heredocs.len() > 0u64
+            && s.heredocs[s.heredocs.len() - 1u64].started
+            && !in_err
+        {
+            return bash_scan_heredoc_content(
+                mut s,
+                mut lexer,
+                src,
+                TOK_HEREDOC_CONTENT,
+                TOK_HEREDOC_END,
+            )
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_HEREDOC_START) && !in_err && s.heredocs.len() > 0u64 {
+            let last_idx = s.heredocs.len() - 1u64
+            return bash_scan_heredoc_start(mut s.heredocs[last_idx], mut lexer, src)
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_TEST_OPERATOR)
+            && !bts_runtime.ext_valid(valid_symbols, TOK_EXPANSION_WORD)
+        {
+            while bash_is_wspace(lexer.lookahead()) && lexer.lookahead() != '\n' {
+                lexer.advance(src, true)
+            }
+            if lexer.lookahead() == '\\' {
+                if bts_runtime.ext_valid(valid_symbols, TOK_EXTGLOB_PATTERN) {
+                    return bash_run_tail(mut s, .Extglob, valid_symbols, mut lexer, src)
+                }
+                if bts_runtime.ext_valid(valid_symbols, TOK_REGEX_NO_SPACE) {
+                    return bash_run_tail(mut s, .Regex, valid_symbols, mut lexer, src)
+                }
+                lexer.advance(src, true)
+                if lexer.eof() {
+                    return false
+                }
+                if lexer.lookahead() == '\r' {
+                    lexer.advance(src, true)
+                    if lexer.lookahead() == '\n' {
+                        lexer.advance(src, true)
+                    }
+                } else if lexer.lookahead() == '\n' {
+                    lexer.advance(src, true)
+                } else {
+                    return false
+                }
+                while bash_is_wspace(lexer.lookahead()) {
+                    lexer.advance(src, true)
+                }
+            }
+            if lexer.lookahead() == '\n' && !bts_runtime.ext_valid(valid_symbols, TOK_NEWLINE) {
+                lexer.advance(src, true)
+                while bash_is_wspace(lexer.lookahead()) {
+                    lexer.advance(src, true)
+                }
+            }
+            if lexer.lookahead() == '-' {
+                lexer.advance(src, false)
+                let advanced_once = false
+                while bash_is_alpha(lexer.lookahead()) {
+                    advanced_once = true
+                    lexer.advance(src, false)
+                }
+                if bash_is_wspace(lexer.lookahead()) && advanced_once {
+                    lexer.mark_end()
+                    lexer.advance(src, false)
+                    if lexer.lookahead() == '}' && bts_runtime.ext_valid(valid_symbols, TOK_CLOSING_BRACE) {
+                        if bts_runtime.ext_valid(valid_symbols, TOK_EXPANSION_WORD) {
+                            lexer.mark_end()
+                            lexer.set_result_symbol(TOK_EXPANSION_WORD)
+                            return true
+                        }
+                        return false
+                    }
+                    lexer.set_result_symbol(TOK_TEST_OPERATOR)
+                    return true
+                }
+                if bash_is_wspace(lexer.lookahead()) && bts_runtime.ext_valid(valid_symbols, TOK_EXTGLOB_PATTERN) {
+                    lexer.set_result_symbol(TOK_EXTGLOB_PATTERN)
+                    return true
+                }
+            }
+            if bts_runtime.ext_valid(valid_symbols, TOK_BARE_DOLLAR) && !in_err {
+                if bash_scan_bare_dollar(mut lexer, src) {
+                    return true
+                }
+            }
+        }
+
+        if (bts_runtime.ext_valid(valid_symbols, TOK_VARIABLE_NAME)
+            || bts_runtime.ext_valid(valid_symbols, TOK_FILE_DESCRIPTOR)
+            || bts_runtime.ext_valid(valid_symbols, TOK_HEREDOC_ARROW))
+            && !bts_runtime.ext_valid(valid_symbols, TOK_REGEX_NO_SLASH)
+            && !in_err
+        {
+            while true {
+                let la = lexer.lookahead()
+                if (la == ' ' || la == '\t' || la == '\r'
+                    || (la == '\n' && !bts_runtime.ext_valid(valid_symbols, TOK_NEWLINE)))
+                    && !bts_runtime.ext_valid(valid_symbols, TOK_EXPANSION_WORD)
+                {
+                    lexer.advance(src, true)
+                } else if la == '\\' {
+                    lexer.advance(src, true)
+                    if lexer.eof() {
+                        lexer.mark_end()
+                        lexer.set_result_symbol(TOK_VARIABLE_NAME)
+                        return true
+                    }
+                    if lexer.lookahead() == '\r' {
+                        lexer.advance(src, true)
+                    }
+                    if lexer.lookahead() == '\n' {
+                        lexer.advance(src, true)
+                    } else {
+                        if lexer.lookahead() == '\\' && bts_runtime.ext_valid(valid_symbols, TOK_EXPANSION_WORD) {
+                            return bash_run_tail(mut s, .ExpansionWord, valid_symbols, mut lexer, src)
+                        }
+                        return false
+                    }
+                } else {
+                    break
+                }
+            }
+
+            let la = lexer.lookahead()
+            if !bts_runtime.ext_valid(valid_symbols, TOK_EXPANSION_WORD)
+                && (la == '*' || la == '@' || la == '?' || la == '-' || la == '0' || la == '_')
+            {
+                lexer.mark_end()
+                lexer.advance(src, false)
+                let nx = lexer.lookahead()
+                if nx == '=' || nx == '[' || nx == ':' || nx == '-' || nx == '%' || nx == '#' || nx == '/' {
+                    return false
+                }
+                if bts_runtime.ext_valid(valid_symbols, TOK_EXTGLOB_PATTERN) && bash_is_wspace(nx) {
+                    lexer.mark_end()
+                    lexer.set_result_symbol(TOK_EXTGLOB_PATTERN)
+                    return true
+                }
+            }
+
+            if bts_runtime.ext_valid(valid_symbols, TOK_HEREDOC_ARROW) && lexer.lookahead() == '<' {
+                lexer.advance(src, false)
+                if lexer.lookahead() == '<' {
+                    lexer.advance(src, false)
+                    if lexer.lookahead() == '-' {
+                        lexer.advance(src, false)
+                        let h = heredoc_new()
+                        h.allows_indent = true
+                        s.heredocs.push(move h)
+                        lexer.set_result_symbol(TOK_HEREDOC_ARROW_DASH)
+                    } else if lexer.lookahead() == '<' || lexer.lookahead() == '=' {
+                        return false
+                    } else {
+                        s.heredocs.push(heredoc_new())
+                        lexer.set_result_symbol(TOK_HEREDOC_ARROW)
+                    }
+                    return true
+                }
+                return false
+            }
+
+            let is_number = true
+            let cur = lexer.lookahead()
+            if bash_is_digit(cur) {
+                lexer.advance(src, false)
+            } else if bash_is_alpha(cur) || cur == '_' {
+                is_number = false
+                lexer.advance(src, false)
+            } else {
+                if cur == '{' {
+                    return bash_run_tail(mut s, .BraceStart, valid_symbols, mut lexer, src)
+                }
+                if bts_runtime.ext_valid(valid_symbols, TOK_EXPANSION_WORD) {
+                    return bash_run_tail(mut s, .ExpansionWord, valid_symbols, mut lexer, src)
+                }
+                if bts_runtime.ext_valid(valid_symbols, TOK_EXTGLOB_PATTERN) {
+                    return bash_run_tail(mut s, .Extglob, valid_symbols, mut lexer, src)
+                }
+                return false
+            }
+
+            while true {
+                let c2 = lexer.lookahead()
+                if bash_is_digit(c2) {
+                    lexer.advance(src, false)
+                } else if bash_is_alpha(c2) || c2 == '_' {
+                    is_number = false
+                    lexer.advance(src, false)
+                } else {
+                    break
+                }
+            }
+
+            if is_number
+                && bts_runtime.ext_valid(valid_symbols, TOK_FILE_DESCRIPTOR)
+                && (lexer.lookahead() == '>' || lexer.lookahead() == '<')
+            {
+                lexer.set_result_symbol(TOK_FILE_DESCRIPTOR)
+                return true
+            }
+
+            if bts_runtime.ext_valid(valid_symbols, TOK_VARIABLE_NAME) {
+                let c3 = lexer.lookahead()
+                if c3 == '+' {
+                    lexer.mark_end()
+                    lexer.advance(src, false)
+                    let c4 = lexer.lookahead()
+                    if c4 == '=' || c4 == ':' || bts_runtime.ext_valid(valid_symbols, TOK_CLOSING_BRACE) {
+                        lexer.set_result_symbol(TOK_VARIABLE_NAME)
+                        return true
+                    }
+                    return false
+                }
+                if c3 == '/' {
+                    return false
+                }
+                if c3 == '=' || c3 == '['
+                    || (c3 == ':' && !bts_runtime.ext_valid(valid_symbols, TOK_CLOSING_BRACE)
+                        && !bts_runtime.ext_valid(valid_symbols, TOK_OPENING_PAREN))
+                    || c3 == '%'
+                    || (c3 == '#' && !is_number)
+                    || c3 == '@'
+                    || (c3 == '-' && bts_runtime.ext_valid(valid_symbols, TOK_CLOSING_BRACE))
+                {
+                    lexer.mark_end()
+                    lexer.set_result_symbol(TOK_VARIABLE_NAME)
+                    return true
+                }
+                if c3 == '?' {
+                    lexer.mark_end()
+                    lexer.advance(src, false)
+                    lexer.set_result_symbol(TOK_VARIABLE_NAME)
+                    return bash_is_alpha(lexer.lookahead())
+                }
+            }
+            return false
+        }
+
+        if bts_runtime.ext_valid(valid_symbols, TOK_BARE_DOLLAR) && !in_err {
+            if bash_scan_bare_dollar(mut lexer, src) {
+                return true
+            }
+        }
+
+        bash_run_tail(mut s, .Regex, valid_symbols, mut lexer, src)
+    }
+}

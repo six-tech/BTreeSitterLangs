@@ -1,0 +1,24 @@
+/// Convenience bundle registering all 23 Tree-sitter languages (Wave 1 + Wave 2A + Wave 2B, `caps: []`).
+Package {
+    name: "bts_all"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "bts_runtime" }
+        Dep { name: "bts_core" }
+        Dep { name: "bts_wave1" }
+        Dep { name: "bts_lang_c" }
+        Dep { name: "bts_lang_go" }
+        Dep { name: "bts_lang_diff" }
+        Dep { name: "bts_lang_toml" }
+        Dep { name: "bts_lang_sql" }
+        Dep { name: "bts_lang_cpp" }
+        Dep { name: "bts_lang_kotlin" }
+        Dep { name: "bts_lang_python" }
+        Dep { name: "bts_lang_swift" }
+        Dep { name: "bts_lang_bash" }
+        Dep { name: "bts_lang_yaml" }
+        Dep { name: "bts_lang_c_sharp" }
+    ]
+}

@@ -1,0 +1,32 @@
+/// Convenience bundle registering all 23 pure-Blood Tree-sitter languages (`caps: []`).
+namespace bts_all
+
+/// Total number of languages registered by `register_all` (11 Wave 1 + 8 Wave 2A + 4 Wave 2B).
+pub const ALL_LANGUAGE_COUNT: u64 = 23u64
+
+/// Lazily register all 23 language bundles into `reg` (zero `.bstb` decompression until used):
+/// Wave 1 (`blood`, `typescript`, `tsx`, `javascript`, `json`, `css`, `html`, `markdown`,
+/// `markdown_inline`, `rust`, `wgsl`), Wave 2A (`c`, `go`, `diff`, `toml`, `sql`, `cpp`,
+/// `kotlin`, `python`), and Wave 2B (`swift`, `bash`, `yaml`, `c_sharp`).
+pub fn register_all(mut reg: bts_core.LanguageRegistry) {
+    bts_wave1.register_wave1(mut reg)
+    bts_lang_c.register(mut reg)
+    bts_lang_go.register(mut reg)
+    bts_lang_diff.register(mut reg)
+    bts_lang_toml.register(mut reg)
+    bts_lang_sql.register(mut reg)
+    bts_lang_cpp.register(mut reg)
+    bts_lang_kotlin.register(mut reg)
+    bts_lang_python.register(mut reg)
+    bts_lang_swift.register(mut reg)
+    bts_lang_bash.register(mut reg)
+    bts_lang_yaml.register(mut reg)
+    bts_lang_c_sharp.register(mut reg)
+}
+
+/// Construct a new `bts_core.LanguageRegistry` pre-registered with all 23 Tree-sitter languages.
+pub fn new_all_registry() -> bts_core.LanguageRegistry {
+    let reg = bts_core.LanguageRegistry.new()
+    register_all(mut reg)
+    reg
+}

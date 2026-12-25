@@ -1,0 +1,232 @@
+/// Full parity, GLR state serialization, incremental edit, highlight, and fold tests for `bts_lang_c_sharp` (`REQ-22`).
+namespace bts_lang_c_sharp
+
+priv const FIXTURE_1_SRC: str = r##"using System;
+
+namespace Demo;
+
+public class Strings {
+    public void Run(string name, int count) {
+        var s1 = $"Hello {name,10} {{escaped}}";
+        var s2 = $@"C:\temp\{name} ""quoted""
+second line";
+        var s3 = """
+            raw "quotes" inside
+            """;
+        var s4 = """"
+            contains """ triple
+            """";
+        var s5 = $$"""
+            literal {brace} and hole {{count + 1}}
+            """;
+        var s6 = $"outer {$"inner {count}"}";
+    }
+}
+"##
+
+priv const FIXTURE_1_SEXP: str = r##"(compilation_unit (using_directive (identifier)) (file_scoped_namespace_declaration name: (identifier) (class_declaration (modifier) name: (identifier) body: (declaration_list (method_declaration (modifier) returns: (predefined_type) name: (identifier) parameters: (parameter_list (parameter type: (predefined_type) name: (identifier)) (parameter type: (predefined_type) name: (identifier))) body: (block (local_declaration_statement (variable_declaration type: (implicit_type) (variable_declarator name: (identifier) (interpolated_string_expression (interpolation_start) (string_content) (interpolation (interpolation_brace) (identifier) (interpolation_alignment_clause (integer_literal)) (interpolation_brace)) (string_content) (string_content))))) (local_declaration_statement (variable_declaration type: (implicit_type) (variable_declarator name: (identifier) (interpolated_string_expression (interpolation_start) (string_content) (interpolation (interpolation_brace) (identifier) (interpolation_brace)) (string_content))))) (local_declaration_statement (variable_declaration type: (implicit_type) (variable_declarator name: (identifier) (raw_string_literal (raw_string_start) (raw_string_content) (raw_string_end))))) (local_declaration_statement (variable_declaration type: (implicit_type) (variable_declarator name: (identifier) (raw_string_literal (raw_string_start) (raw_string_content) (raw_string_end))))) (local_declaration_statement (variable_declaration type: (implicit_type) (variable_declarator name: (identifier) (interpolated_string_expression (interpolation_start) (interpolation_quote) (string_content) (interpolation (interpolation_brace) (binary_expression left: (identifier) right: (integer_literal)) (interpolation_brace)) (string_content) (interpolation_quote))))) (local_declaration_statement (variable_declaration type: (implicit_type) (variable_declarator name: (identifier) (interpolated_string_expression (interpolation_start) (string_content) (interpolation (interpolation_brace) (interpolated_string_expression (interpolation_start) (string_content) (interpolation (interpolation_brace) (identifier) (interpolation_brace))) (interpolation_brace))))))))))))"##
+
+priv const FIXTURE_2_SRC: str = r##"#define DEBUG
+#nullable enable
+
+/// <summary>
+/// Multi-line XML doc comment.
+/// </summary>
+//// Ordinary comment ends doc comment
+public class PreprocDemo {
+#if DEBUG && !RELEASE
+    public int Mode => 1;
+#elif TRACE
+    public int Mode => 2;
+#else
+    this inactive branch is opaque skipped text {{{
+#endif
+
+#region Helpers
+#pragma warning disable CS0168, 414
+    public int Unused() {
+        return 0;
+    }
+#pragma warning restore CS0168
+#endregion
+}
+"##
+
+priv const FIXTURE_2_SEXP: str = r##"(compilation_unit (preproc_define (preproc_arg)) (preproc_nullable) (documentation_comment) (comment) (class_declaration (modifier) name: (identifier) body: (declaration_list (preproc_if condition: (binary_expression left: (identifier) right: (unary_expression argument: (identifier)))) (property_declaration (modifier) type: (predefined_type) name: (identifier) value: (arrow_expression_clause (integer_literal))) (preproc_else) (preproc_endif) (preproc_region content: (preproc_arg)) (preproc_pragma (identifier) (integer_literal)) (method_declaration (modifier) returns: (predefined_type) name: (identifier) parameters: (parameter_list) body: (block (return_statement (integer_literal)))) (preproc_pragma (identifier)) (preproc_endregion))))"##
+
+priv const FIXTURE_3_SRC: str = r##"using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Demo {
+    public record Item(string Name, int Value);
+
+    public class GenericsAndLambdas {
+        delegate void RefAction(ref int x, out int y);
+
+        public void Test(List<Item>? items, int a, int b, int[] arr) {
+            RefAction fn = (ref x, out y) => { y = x + 1; };
+            var g = new Dictionary<string, List<int>>();
+            bool cmp1 = a < b && b > 0;
+            bool cmp2 = a < b >> 1;
+            bool cmp3 = a < arr[0 + 1] >> 2;
+            int? len = items?.Count;
+            var q = from it in items
+                    where it.Value > 0
+                    orderby it.Value descending
+                    select it.Name;
+            var label = a switch {
+                0 => "zero",
+                _ => "other",
+            };
+        }
+    }
+}
+"##
+
+priv const FIXTURE_3_SEXP: str = r##"(compilation_unit (using_directive (identifier)) (using_directive (qualified_name qualifier: (qualified_name qualifier: (identifier) name: (identifier)) name: (identifier))) (using_directive (qualified_name qualifier: (identifier) name: (identifier))) (namespace_declaration name: (identifier) body: (declaration_list (record_declaration (modifier) name: (identifier) (parameter_list (parameter type: (predefined_type) name: (identifier)) (parameter type: (predefined_type) name: (identifier)))) (class_declaration (modifier) name: (identifier) body: (declaration_list (delegate_declaration type: (predefined_type) name: (identifier) parameters: (parameter_list (parameter (modifier) type: (predefined_type) name: (identifier)) (parameter (modifier) type: (predefined_type) name: (identifier)))) (method_declaration (modifier) returns: (predefined_type) name: (identifier) parameters: (parameter_list (parameter type: (nullable_type type: (generic_name (identifier) (type_argument_list (identifier)))) name: (identifier)) (parameter type: (predefined_type) name: (identifier)) (parameter type: (predefined_type) name: (identifier)) (parameter type: (array_type type: (predefined_type) rank: (array_rank_specifier)) name: (identifier))) body: (block (local_declaration_statement (variable_declaration type: (identifier) (variable_declarator name: (identifier) (lambda_expression parameters: (modifier) parameters: (implicit_parameter) parameters: (modifier) parameters: (implicit_parameter) body: (block (expression_statement (assignment_expression left: (identifier) right: (binary_expression left: (identifier) right: (integer_literal))))))))) (local_declaration_statement (variable_declaration type: (implicit_type) (variable_declarator name: (identifier) (object_creation_expression type: (generic_name (identifier) (type_argument_list (predefined_type) (generic_name (identifier) (type_argument_list (predefined_type))))) arguments: (argument_list))))) (local_declaration_statement (variable_declaration type: (predefined_type) (variable_declarator name: (identifier) (binary_expression left: (binary_expression left: (identifier) right: (identifier)) right: (binary_expression left: (identifier) right: (integer_literal)))))) (local_declaration_statement (variable_declaration type: (predefined_type) (variable_declarator name: (identifier) (binary_expression left: (identifier) right: (binary_expression left: (identifier) right: (integer_literal)))))) (local_declaration_statement (variable_declaration type: (predefined_type) (variable_declarator name: (identifier) (binary_expression left: (identifier) right: (binary_expression left: (element_access_expression expression: (identifier) subscript: (bracketed_argument_list (argument (binary_expression left: (integer_literal) right: (integer_literal))))) right: (integer_literal)))))) (local_declaration_statement (variable_declaration type: (nullable_type type: (predefined_type)) (variable_declarator name: (identifier) (conditional_access_expression condition: (identifier) (member_binding_expression name: (identifier)))))) (local_declaration_statement (variable_declaration type: (implicit_type) (variable_declarator name: (identifier) (query_expression (from_clause name: (identifier) (identifier)) (where_clause (binary_expression left: (member_access_expression expression: (identifier) name: (identifier)) right: (integer_literal))) (order_by_clause (member_access_expression expression: (identifier) name: (identifier))) (select_clause (member_access_expression expression: (identifier) name: (identifier))))))) (local_declaration_statement (variable_declaration type: (implicit_type) (variable_declarator name: (identifier) (switch_expression (identifier) (switch_expression_arm (constant_pattern (integer_literal)) (string_literal (string_literal_content))) (switch_expression_arm (discard) (string_literal (string_literal_content))))))))))))))"##
+
+priv fn c_sharp_parse_sexp(lang: bts_runtime.Language, text: str) -> str fails { std.Malformed } {
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let bytes: [u8] = text
+    let tree = b.parse_fresh(mut p, lang, bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    out.to_str()?
+}
+
+priv fn c_sharp_has_token(lines: Vec<bts_core.LineHighlights>, want: bts_core.HighlightToken) -> bool {
+    for lh in lines {
+        for sp in lh.spans {
+            if sp.token == want {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn c_sharp_assert_glr_roundtrip(mut sc: CSharpScanner) {
+    let buf1 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc, mut buf1)
+    assert buf1.len() <= 65535u64
+    let restored = CSharpScanner.new()
+    bts_runtime.ExternalScanner.deserialize(mut restored, buf1.view_of())
+    let buf2 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(restored, mut buf2)
+    assert buf1.len() == buf2.len()
+    assert buf1.view_of().eq(buf2.view_of())
+}
+
+
+test "c_sharp golden sexp parity 01_strings_and_interpolations.cs" {
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let src_bytes: [u8] = FIXTURE_1_SRC
+    let tree = b.parse_fresh(mut p, lang, src_bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let got = out.to_str()?
+    assert got == FIXTURE_1_SEXP
+}
+
+test "c_sharp golden sexp parity 02_preproc_and_doc_comments.cs" {
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let src_bytes: [u8] = FIXTURE_2_SRC
+    let tree = b.parse_fresh(mut p, lang, src_bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let got = out.to_str()?
+    assert got == FIXTURE_2_SEXP
+}
+
+test "c_sharp golden sexp parity 03_generics_lambdas_nullables.cs" {
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let src_bytes: [u8] = FIXTURE_3_SRC
+    let tree = b.parse_fresh(mut p, lang, src_bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let got = out.to_str()?
+    assert got == FIXTURE_3_SEXP
+}
+
+test "c_sharp glr serialize deserialize roundtrip" {
+    let sc0 = CSharpScanner.new()
+    c_sharp_assert_glr_roundtrip(mut sc0)
+
+    // Seed quote_count=3, if_depth=2, and 2 nested interpolations (RAW + REGULAR).
+    let seeded = Vec.new<u8>()
+    seeded.push(3u8) // quote_count
+    seeded.push(2u8) // if_depth
+    seeded.push(2u8) // stack len
+    // interp 0: dollar=2, open_brace=2, quote=3, type=RAW(4), dir_depth=1, line_start=1
+    seeded.push(2u8); seeded.push(2u8); seeded.push(3u8); seeded.push(4u8); seeded.push(1u8); seeded.push(1u8)
+    // interp 1: dollar=1, open_brace=1, quote=1, type=REGULAR(1), dir_depth=0, line_start=0
+    seeded.push(1u8); seeded.push(1u8); seeded.push(1u8); seeded.push(1u8); seeded.push(0u8); seeded.push(0u8)
+
+    let sc1 = CSharpScanner.new()
+    bts_runtime.ExternalScanner.deserialize(mut sc1, seeded.view_of())
+    c_sharp_assert_glr_roundtrip(mut sc1)
+    let out = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc1, mut out)
+    assert out.view_of().eq(seeded.view_of())
+}
+
+test "c_sharp incremental edit parity" {
+    let lang = language()?
+    let b = bundle()
+    let old_src = "public class C {\n#if DEBUG\n    public int M => 1;\n#endif\n}\n"
+    let new_src = "public class C {\n#if DEBUG\n    public int M => 9;\n#endif\n}\n"
+    let p = bts_runtime.parser_new()
+    let old_bytes: [u8] = old_src
+    let tree = b.parse_fresh(mut p, lang, old_bytes)
+    let edit = bts_runtime.InputEdit {
+        start_byte: 45u32,
+        old_end_byte: 46u32,
+        new_end_byte: 46u32,
+        start_point: bts_runtime.Point { row: 2u32, col: 18u32 },
+        old_end_point: bts_runtime.Point { row: 2u32, col: 19u32 },
+        new_end_point: bts_runtime.Point { row: 2u32, col: 19u32 },
+    }
+    let edited_root = bts_runtime.parser_apply_edit(mut p, mut tree, edit)
+    let new_bytes: [u8] = new_src
+    b.parse_incremental(mut p, mut tree, lang, new_bytes, edited_root, new_bytes.len() + 64u64)
+    let inc_out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut inc_out)
+    let inc_sexp = inc_out.to_str()?
+    let fresh_sexp = c_sharp_parse_sexp(lang, new_src)?
+    assert inc_sexp == fresh_sexp
+}
+
+test "c_sharp highlights and folds" {
+    let lang = language()?
+    let reg = bts_core.LanguageRegistry.new()
+    register(mut reg)
+    assert reg.has_bundle("c_sharp")
+    let hl = reg.highlighter_for("Program.cs")?
+    let lines = Vec.new<bts_core.LineHighlights>()
+    let done = hl.highlight_range(FIXTURE_3_SRC, 0u32, 100u32, 0u32, mut lines)
+    assert done
+    assert lines.len() >= 20u64
+    assert c_sharp_has_token(lines, .Keyword)
+    assert c_sharp_has_token(lines, .String)
+    assert c_sharp_has_token(lines, .Number)
+    assert c_sharp_has_token(lines, .Title)
+    assert c_sharp_has_token(lines, .Built)
+
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let bytes: [u8] = FIXTURE_3_SRC
+    let tree = b.parse_fresh(mut p, lang, bytes)
+    let folds = bts_core.extract_folds(b, lang, tree, FIXTURE_3_SRC)?
+    assert folds.len() >= 5u64
+    for f in folds {
+        assert f.start_line < f.end_line
+    }
+}

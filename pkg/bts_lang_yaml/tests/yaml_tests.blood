@@ -1,0 +1,206 @@
+/// Full parity, GLR state serialization, incremental edit, highlight, and fold tests for `bts_lang_yaml` (`REQ-22`).
+namespace bts_lang_yaml
+
+priv const FIXTURE_1_SRC: str = r##"literal: |
+  line 1
+  line 2
+
+  line 4
+folded: >-
+  folded
+  paragraph
+explicit: |2+
+    indented two extra
+after: ok
+"##
+
+priv const FIXTURE_1_SEXP: str = r##"(stream (document (block_node (block_mapping (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (block_node (block_scalar))) (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (block_node (block_scalar))) (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (block_node (block_scalar))) (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (flow_node (plain_scalar (string_scalar))))))))"##
+
+priv const FIXTURE_2_SRC: str = r##"defaults: &defaults
+  adapter: postgres
+  pool: 5
+  enabled: true
+  ratio: 1.5
+  nothing: null
+
+services:
+  - name: api
+    <<: *defaults
+    tags:
+      - !custom alpha
+      - !!str 123
+  - name: worker
+    desc: multi line
+      plain scalar
+      value
+"##
+
+priv const FIXTURE_2_SEXP: str = r##"(stream (document (block_node (block_mapping (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (block_node (anchor (anchor_name)) (block_mapping (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (flow_node (plain_scalar (string_scalar)))) (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (flow_node (plain_scalar (integer_scalar)))) (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (flow_node (plain_scalar (boolean_scalar)))) (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (flow_node (plain_scalar (float_scalar)))) (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (flow_node (plain_scalar (null_scalar))))))) (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (block_node (block_sequence (block_sequence_item (block_node (block_mapping (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (flow_node (plain_scalar (string_scalar)))) (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (flow_node (alias (alias_name)))) (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (block_node (block_sequence (block_sequence_item (flow_node (tag) (plain_scalar (string_scalar)))) (block_sequence_item (flow_node (tag) (plain_scalar (integer_scalar)))))))))) (block_sequence_item (block_node (block_mapping (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (flow_node (plain_scalar (string_scalar)))) (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (flow_node (plain_scalar (string_scalar))))))))))))))"##
+
+priv const FIXTURE_3_SRC: str = r##"%YAML 1.2
+%TAG !e! tag:example.com,2000:app/
+---
+# First document
+flow_seq: [1, 2.5, true, false, null, ~, 0x1a, 0o77, .inf, -.inf, .nan]
+flow_map: {a: "escaped\n\u0041\"quote", b: 'it''s single'}
+...
+---
+second: value
+...
+"##
+
+priv const FIXTURE_3_SEXP: str = r##"(stream (document (yaml_directive (yaml_version)) (tag_directive (tag_handle) (tag_prefix)) (comment) (block_node (block_mapping (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (flow_node (flow_sequence (flow_node (plain_scalar (integer_scalar))) (flow_node (plain_scalar (float_scalar))) (flow_node (plain_scalar (boolean_scalar))) (flow_node (plain_scalar (boolean_scalar))) (flow_node (plain_scalar (null_scalar))) (flow_node (plain_scalar (null_scalar))) (flow_node (plain_scalar (integer_scalar))) (flow_node (plain_scalar (integer_scalar))) (flow_node (plain_scalar (float_scalar))) (flow_node (plain_scalar (float_scalar))) (flow_node (plain_scalar (float_scalar)))))) (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (flow_node (flow_mapping (flow_pair key: (flow_node (plain_scalar (string_scalar))) value: (flow_node (double_quote_scalar (escape_sequence) (escape_sequence) (escape_sequence)))) (flow_pair key: (flow_node (plain_scalar (string_scalar))) value: (flow_node (single_quote_scalar (escape_sequence)))))))))) (document (block_node (block_mapping (block_mapping_pair key: (flow_node (plain_scalar (string_scalar))) value: (flow_node (plain_scalar (string_scalar))))))))"##
+
+priv fn yaml_parse_sexp(lang: bts_runtime.Language, text: str) -> str fails { std.Malformed } {
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let bytes: [u8] = text
+    let tree = b.parse_fresh(mut p, lang, bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    out.to_str()?
+}
+
+priv fn yaml_has_token(lines: Vec<bts_core.LineHighlights>, want: bts_core.HighlightToken) -> bool {
+    for lh in lines {
+        for sp in lh.spans {
+            if sp.token == want {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn yaml_assert_glr_roundtrip(mut sc: YamlScanner) {
+    let buf1 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc, mut buf1)
+    assert buf1.len() <= 65535u64
+    let restored = YamlScanner.new()
+    bts_runtime.ExternalScanner.deserialize(mut restored, buf1.view_of())
+    let buf2 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(restored, mut buf2)
+    assert buf1.len() == buf2.len()
+    assert buf1.view_of().eq(buf2.view_of())
+}
+
+
+test "yaml golden sexp parity 01_block_scalars.yaml" {
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let src_bytes: [u8] = FIXTURE_1_SRC
+    let tree = b.parse_fresh(mut p, lang, src_bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let got = out.to_str()?
+    assert got == FIXTURE_1_SEXP
+}
+
+test "yaml golden sexp parity 02_nested_mappings_sequences.yaml" {
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let src_bytes: [u8] = FIXTURE_2_SRC
+    let tree = b.parse_fresh(mut p, lang, src_bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let got = out.to_str()?
+    assert got == FIXTURE_2_SEXP
+}
+
+test "yaml golden sexp parity 03_multi_doc_and_flow.yaml" {
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let src_bytes: [u8] = FIXTURE_3_SRC
+    let tree = b.parse_fresh(mut p, lang, src_bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let got = out.to_str()?
+    assert got == FIXTURE_3_SEXP
+}
+
+test "yaml glr serialize deserialize roundtrip" {
+    let sc0 = YamlScanner.new()
+    yaml_assert_glr_roundtrip(mut sc0)
+
+    // Seed non-trivial YAML indent stack: row=12, col=4, blk_imp_row=10, blk_imp_col=2, blk_imp_tab=0
+    // + 3 stack entries: (IND_MAP, 0), (IND_SEQ, 2), (IND_STR, 4)
+    let seeded = Vec.new<u8>()
+    // row=12
+    seeded.push(12u8); seeded.push(0u8)
+    // col=4
+    seeded.push(4u8); seeded.push(0u8)
+    // blk_imp_row=10
+    seeded.push(10u8); seeded.push(0u8)
+    // blk_imp_col=2
+    seeded.push(2u8); seeded.push(0u8)
+    // blk_imp_tab=0
+    seeded.push(0u8); seeded.push(0u8)
+    // entry 1: 'm' (109), 0
+    seeded.push(109u8); seeded.push(0u8); seeded.push(0u8); seeded.push(0u8)
+    // entry 2: 'q' (113), 2
+    seeded.push(113u8); seeded.push(0u8); seeded.push(2u8); seeded.push(0u8)
+    // entry 3: 's' (115), 4
+    seeded.push(115u8); seeded.push(0u8); seeded.push(4u8); seeded.push(0u8)
+
+    let sc1 = YamlScanner.new()
+    bts_runtime.ExternalScanner.deserialize(mut sc1, seeded.view_of())
+    yaml_assert_glr_roundtrip(mut sc1)
+    let out = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc1, mut out)
+    assert out.view_of().eq(seeded.view_of())
+}
+
+test "yaml incremental edit parity" {
+    let lang = language()?
+    let b = bundle()
+    let old_src = "app:\n  pool: 5\n  text: |\n    alpha\n    beta\n"
+    let new_src = "app:\n  pool: 9\n  text: |\n    alpha\n    beta\n"
+    let p = bts_runtime.parser_new()
+    let old_bytes: [u8] = old_src
+    let tree = b.parse_fresh(mut p, lang, old_bytes)
+    let edit = bts_runtime.InputEdit {
+        start_byte: 13u32,
+        old_end_byte: 14u32,
+        new_end_byte: 14u32,
+        start_point: bts_runtime.Point { row: 1u32, col: 8u32 },
+        old_end_point: bts_runtime.Point { row: 1u32, col: 9u32 },
+        new_end_point: bts_runtime.Point { row: 1u32, col: 9u32 },
+    }
+    let edited_root = bts_runtime.parser_apply_edit(mut p, mut tree, edit)
+    let new_bytes: [u8] = new_src
+    b.parse_incremental(mut p, mut tree, lang, new_bytes, edited_root, new_bytes.len() + 64u64)
+    let inc_out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut inc_out)
+    let inc_sexp = inc_out.to_str()?
+    let fresh_sexp = yaml_parse_sexp(lang, new_src)?
+    assert inc_sexp == fresh_sexp
+}
+
+test "yaml highlights and folds" {
+    let lang = language()?
+    let reg = bts_core.LanguageRegistry.new()
+    register(mut reg)
+    assert reg.has_bundle("yaml")
+    let hl = reg.highlighter_for("config.yaml")?
+    let lines = Vec.new<bts_core.LineHighlights>()
+    let done = hl.highlight_range(FIXTURE_2_SRC, 0u32, 100u32, 0u32, mut lines)
+    assert done
+    assert lines.len() >= 10u64
+    assert yaml_has_token(lines, .Attr)
+    assert yaml_has_token(lines, .String)
+    assert yaml_has_token(lines, .Number)
+    assert yaml_has_token(lines, .Built)
+
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let bytes: [u8] = FIXTURE_2_SRC
+    let tree = b.parse_fresh(mut p, lang, bytes)
+    let folds = bts_core.extract_folds(b, lang, tree, FIXTURE_2_SRC)?
+    assert folds.len() >= 3u64
+    for f in folds {
+        assert f.start_line < f.end_line
+    }
+}

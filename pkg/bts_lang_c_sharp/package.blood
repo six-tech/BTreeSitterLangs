@@ -1,0 +1,11 @@
+/// Pure-Blood Tree-sitter C# grammar & stateful external scanner (`caps: []`).
+Package {
+    name: "bts_lang_c_sharp"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "bts_runtime" }
+        Dep { name: "bts_core" }
+    ]
+}

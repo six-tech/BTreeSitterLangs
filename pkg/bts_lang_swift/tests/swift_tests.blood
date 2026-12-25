@@ -1,0 +1,218 @@
+/// Full parity, GLR state serialization, incremental edit, highlight, and fold tests for `bts_lang_swift` (`REQ-22`).
+namespace bts_lang_swift
+
+priv const FIXTURE_1_SRC: str = r###"let name = "World"
+let greeting = "Hello, \(name)!"
+let multi = """
+Line one: \(1 + 2)
+Line two
+"""
+let raw1 = #"No \(escape) here, but \#(name) works and "quotes" stay"#
+let raw2 = ##"Keep "# inside and \##(name.count) end"##
+"###
+
+priv const FIXTURE_1_SEXP: str = r##"(source_file (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) value: (line_string_literal text: (line_str_text))) (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) value: (line_string_literal text: (line_str_text) interpolation: (interpolated_expression value: (simple_identifier)) text: (line_str_text))) (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) value: (multi_line_string_literal text: (multi_line_str_text) interpolation: (interpolated_expression value: (additive_expression lhs: (integer_literal) rhs: (integer_literal))) text: (multi_line_str_text))) (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) value: (raw_string_literal text: (raw_str_part) interpolation: (raw_str_interpolation (raw_str_interpolation_start) interpolation: (interpolated_expression value: (simple_identifier))) text: (raw_str_end_part))) (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) value: (raw_string_literal text: (raw_str_part) interpolation: (raw_str_interpolation (raw_str_interpolation_start) interpolation: (interpolated_expression value: (navigation_expression target: (simple_identifier) suffix: (navigation_suffix suffix: (simple_identifier))))) text: (raw_str_end_part))))"##
+
+priv const FIXTURE_2_SRC: str = r##"/// Documentation comment
+/* Outer /* nested block */ comment */
+infix operator <->
+let a: Int? = nil
+let b = a ?? 42
+let c = try! compute()
+let d = value as? String
+let e = value as! Int
+let sum = 1
+    + 2
+    - 1
+let chain = items
+    .filter { $0 > 0 }
+    .map { $0 * 2 }
+"##
+
+priv const FIXTURE_2_SEXP: str = r##"(source_file (comment) (multiline_comment) (operator_declaration (custom_operator)) (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) (type_annotation name: (optional_type wrapped: (user_type (type_identifier)))) value: (nil_literal)) (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) value: (nil_coalescing_expression value: (simple_identifier) if_nil: (integer_literal))) (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) value: (try_expression (try_operator) expr: (call_expression (simple_identifier) (call_suffix (value_arguments))))) (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) value: (as_expression expr: (simple_identifier) (as_operator) name: (user_type (type_identifier)))) (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) value: (as_expression expr: (simple_identifier) (as_operator) name: (user_type (type_identifier)))) (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) value: (additive_expression lhs: (additive_expression lhs: (integer_literal) rhs: (integer_literal)) rhs: (integer_literal))) (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) value: (call_expression (navigation_expression target: (call_expression (navigation_expression target: (simple_identifier) suffix: (navigation_suffix suffix: (simple_identifier))) (call_suffix (lambda_literal (statements (comparison_expression lhs: (simple_identifier) rhs: (integer_literal)))))) suffix: (navigation_suffix suffix: (simple_identifier))) (call_suffix (lambda_literal (statements (multiplicative_expression lhs: (simple_identifier) rhs: (integer_literal))))))))"##
+
+priv const FIXTURE_3_SRC: str = r##"import Foundation
+import Dispatch
+
+#if os(macOS)
+let platform = "macOS"
+#elseif os(Linux)
+let platform = "Linux"
+#else
+let platform = "Other"
+#endif
+
+protocol Greeter {
+    func greet(to target: String) async throws -> String
+}
+
+struct Person: Greeter {
+    var score: Int = 0 {
+        willSet { print(newValue) }
+        didSet { print(oldValue) }
+    }
+
+    var label: String {
+        get { return "P" }
+        set { _ = newValue }
+    }
+
+    func greet(to target: String) async throws -> String {
+        guard !target.isEmpty else {
+            return "empty"
+        }
+        switch score {
+        case 0:
+            return "zero"
+        default:
+            return "hi \(target)"
+        }
+    }
+}
+"##
+
+priv const FIXTURE_3_SEXP: str = r##"(source_file (import_declaration (identifier (simple_identifier))) (import_declaration (identifier (simple_identifier))) (directive (simple_identifier)) (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) value: (line_string_literal text: (line_str_text))) (directive (simple_identifier)) (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) value: (line_string_literal text: (line_str_text))) (directive) (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) value: (line_string_literal text: (line_str_text))) (directive) (protocol_declaration name: (type_identifier) body: (protocol_body (protocol_function_declaration name: (simple_identifier) (parameter external_name: (simple_identifier) name: (simple_identifier) name: (user_type (type_identifier))) (throws) name: (user_type (type_identifier))))) (class_declaration name: (type_identifier) (inheritance_specifier inherits_from: (user_type (type_identifier))) body: (class_body (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) (type_annotation name: (user_type (type_identifier))) value: (integer_literal) (willset_didset_block (willset_clause (statements (call_expression (simple_identifier) (call_suffix (value_arguments (value_argument value: (simple_identifier))))))) (didset_clause (statements (call_expression (simple_identifier) (call_suffix (value_arguments (value_argument value: (simple_identifier))))))))) (property_declaration (value_binding_pattern) name: (pattern bound_identifier: (simple_identifier)) (type_annotation name: (user_type (type_identifier))) computed_value: (computed_property (computed_getter (getter_specifier) (statements (control_transfer_statement result: (line_string_literal text: (line_str_text))))) (computed_setter (setter_specifier) (statements (assignment target: (directly_assignable_expression (simple_identifier)) result: (simple_identifier)))))) (function_declaration name: (simple_identifier) (parameter external_name: (simple_identifier) name: (simple_identifier) name: (user_type (type_identifier))) (throws) name: (user_type (type_identifier)) body: (function_body (statements (guard_statement condition: (prefix_expression operation: (bang) target: (navigation_expression target: (simple_identifier) suffix: (navigation_suffix suffix: (simple_identifier)))) (else) (statements (control_transfer_statement result: (line_string_literal text: (line_str_text))))) (switch_statement expr: (simple_identifier) (switch_entry (switch_pattern (pattern (integer_literal))) (statements (control_transfer_statement result: (line_string_literal text: (line_str_text))))) (switch_entry (default_keyword) (statements (control_transfer_statement result: (line_string_literal text: (line_str_text) interpolation: (interpolated_expression value: (simple_identifier)))))))))))))"##
+
+priv fn swift_parse_sexp(lang: bts_runtime.Language, text: str) -> str fails { std.Malformed } {
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let bytes: [u8] = text
+    let tree = b.parse_fresh(mut p, lang, bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    out.to_str()?
+}
+
+priv fn swift_has_token(lines: Vec<bts_core.LineHighlights>, want: bts_core.HighlightToken) -> bool {
+    for lh in lines {
+        for sp in lh.spans {
+            if sp.token == want {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn swift_assert_glr_roundtrip(mut sc: SwiftScanner) {
+    let buf1 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc, mut buf1)
+    assert buf1.len() <= 65535u64
+    let restored = SwiftScanner.new()
+    bts_runtime.ExternalScanner.deserialize(mut restored, buf1.view_of())
+    let buf2 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(restored, mut buf2)
+    assert buf1.len() == buf2.len()
+    assert buf1.view_of().eq(buf2.view_of())
+}
+
+
+test "swift golden sexp parity 01_interpolation_and_raw.swift" {
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let src_bytes: [u8] = FIXTURE_1_SRC
+    let tree = b.parse_fresh(mut p, lang, src_bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let got = out.to_str()?
+    assert got == FIXTURE_1_SEXP
+}
+
+test "swift golden sexp parity 02_comments_and_operators.swift" {
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let src_bytes: [u8] = FIXTURE_2_SRC
+    let tree = b.parse_fresh(mut p, lang, src_bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let got = out.to_str()?
+    assert got == FIXTURE_2_SEXP
+}
+
+test "swift golden sexp parity 03_directives_and_types.swift" {
+    let lang = language()?
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let src_bytes: [u8] = FIXTURE_3_SRC
+    let tree = b.parse_fresh(mut p, lang, src_bytes)
+    let out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut out)
+    let got = out.to_str()?
+    assert got == FIXTURE_3_SEXP
+}
+
+test "swift glr serialize deserialize roundtrip" {
+    let sc0 = SwiftScanner.new()
+    swift_assert_glr_roundtrip(mut sc0)
+
+    let sc1 = SwiftScanner.new()
+    let seeded: [u8; 4] = [0u8, 0u8, 0u8, 3u8]
+    bts_runtime.ExternalScanner.deserialize(mut sc1, seeded)
+    swift_assert_glr_roundtrip(mut sc1)
+    let out = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc1, mut out)
+    assert out.len() == 4u64
+    assert out[3u64] == 3u8
+
+    // Empty bytes reset state cleanly.
+    let empty: [u8] = []
+    bts_runtime.ExternalScanner.deserialize(mut sc1, empty)
+    let out0 = Vec.new<u8>()
+    bts_runtime.ExternalScanner.serialize(sc1, mut out0)
+    assert out0.len() == 4u64
+    assert out0[3u64] == 0u8
+}
+
+test "swift incremental edit parity" {
+    let lang = language()?
+    let b = bundle()
+    let old_src = "let name = \"World\"\nlet raw = #\"hi \\#(name)\"#\n"
+    let new_src = "let name = \"Swift\"\nlet raw = #\"hi \\#(name)\"#\n"
+    let p = bts_runtime.parser_new()
+    let old_bytes: [u8] = old_src
+    let tree = b.parse_fresh(mut p, lang, old_bytes)
+    let edit = bts_runtime.InputEdit {
+        start_byte: 12u32,
+        old_end_byte: 17u32,
+        new_end_byte: 17u32,
+        start_point: bts_runtime.Point { row: 0u32, col: 12u32 },
+        old_end_point: bts_runtime.Point { row: 0u32, col: 17u32 },
+        new_end_point: bts_runtime.Point { row: 0u32, col: 17u32 },
+    }
+    let edited_root = bts_runtime.parser_apply_edit(mut p, mut tree, edit)
+    let new_bytes: [u8] = new_src
+    b.parse_incremental(mut p, mut tree, lang, new_bytes, edited_root, new_bytes.len() + 64u64)
+    let inc_out = std.bytes.Bytes.new()
+    bts_runtime.write_sexp(tree, lang, mut inc_out)
+    let inc_sexp = inc_out.to_str()?
+    let fresh_sexp = swift_parse_sexp(lang, new_src)?
+    assert inc_sexp == fresh_sexp
+}
+
+test "swift highlights and folds" {
+    let lang = language()?
+    let reg = bts_core.LanguageRegistry.new()
+    register(mut reg)
+    assert reg.has_bundle("swift")
+    let hl = reg.highlighter_for("App.swift")?
+    let lines = Vec.new<bts_core.LineHighlights>()
+    let done = hl.highlight_range(FIXTURE_3_SRC, 0u32, 100u32, 0u32, mut lines)
+    assert done
+    assert lines.len() > 20u64
+    assert swift_has_token(lines, .Keyword)
+    assert swift_has_token(lines, .String)
+    assert swift_has_token(lines, .Title)
+    assert swift_has_token(lines, .Built)
+
+    let p = bts_runtime.parser_new()
+    let b = bundle()
+    let bytes: [u8] = FIXTURE_3_SRC
+    let tree = b.parse_fresh(mut p, lang, bytes)
+    let folds = bts_core.extract_folds(b, lang, tree, FIXTURE_3_SRC)?
+    assert folds.len() >= 5u64
+    for f in folds {
+        assert f.start_line < f.end_line
+    }
+}

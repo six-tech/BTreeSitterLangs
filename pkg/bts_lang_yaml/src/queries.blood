@@ -1,0 +1,95 @@
+/// Bundled MIT `highlights.scm` and authored MIT `folds.scm` queries for YAML (`tree-sitter-grammars/tree-sitter-yaml` `v0.7.2`).
+namespace bts_lang_yaml
+
+/// Upstream MIT `highlights.scm` query for YAML.
+pub const HIGHLIGHTS_SCM: str = r###"(boolean_scalar) @boolean
+
+(null_scalar) @constant.builtin
+
+[
+  (double_quote_scalar)
+  (single_quote_scalar)
+  (block_scalar)
+  (string_scalar)
+] @string
+
+[
+  (integer_scalar)
+  (float_scalar)
+] @number
+
+(comment) @comment
+
+[
+  (anchor_name)
+  (alias_name)
+] @label
+
+(tag) @type
+
+[
+  (yaml_directive)
+  (tag_directive)
+  (reserved_directive)
+] @attribute
+
+(block_mapping_pair
+  key: (flow_node
+    [
+      (double_quote_scalar)
+      (single_quote_scalar)
+    ] @property))
+
+(block_mapping_pair
+  key: (flow_node
+    (plain_scalar
+      (string_scalar) @property)))
+
+(flow_mapping
+  (_
+    key: (flow_node
+      [
+        (double_quote_scalar)
+        (single_quote_scalar)
+      ] @property)))
+
+(flow_mapping
+  (_
+    key: (flow_node
+      (plain_scalar
+        (string_scalar) @property))))
+
+[
+  ","
+  "-"
+  ":"
+  ">"
+  "?"
+  "|"
+] @punctuation.delimiter
+
+[
+  "["
+  "]"
+  "{"
+  "}"
+] @punctuation.bracket
+
+[
+  "*"
+  "&"
+  "---"
+  "..."
+] @punctuation.special
+"###
+
+/// Authored MIT `folds.scm` query for YAML.
+pub const FOLDS_SCM: str = r###"[
+  (document)
+  (block_mapping_pair)
+  (block_sequence_item)
+  (block_scalar)
+  (flow_mapping)
+  (flow_sequence)
+] @fold
+"###

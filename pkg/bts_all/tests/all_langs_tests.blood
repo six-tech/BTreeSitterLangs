@@ -1,0 +1,154 @@
+/// End-to-end tests for `pkg/bts_all` (`REQ-22`): all 23 languages registered lazily,
+/// parsed, highlighted, folded, and incrementally updated via `bts_core.LanguageRegistry`.
+namespace bts_all
+
+test "register_all registers all 23 languages lazily with syntax fallback intact" {
+    let reg = new_all_registry()
+    assert reg.bundle_count() == ALL_LANGUAGE_COUNT
+    // Wave 1 (11)
+    assert reg.has_bundle("blood")
+    assert reg.has_bundle("typescript")
+    assert reg.has_bundle("tsx")
+    assert reg.has_bundle("javascript")
+    assert reg.has_bundle("json")
+    assert reg.has_bundle("css")
+    assert reg.has_bundle("html")
+    assert reg.has_bundle("markdown")
+    assert reg.has_bundle("markdown_inline")
+    assert reg.has_bundle("rust")
+    assert reg.has_bundle("wgsl")
+    // Wave 2A (8)
+    assert reg.has_bundle("c")
+    assert reg.has_bundle("go")
+    assert reg.has_bundle("diff")
+    assert reg.has_bundle("toml")
+    assert reg.has_bundle("sql")
+    assert reg.has_bundle("cpp")
+    assert reg.has_bundle("kotlin")
+    assert reg.has_bundle("python")
+    // Wave 2B (4)
+    assert reg.has_bundle("swift")
+    assert reg.has_bundle("bash")
+    assert reg.has_bundle("yaml")
+    assert reg.has_bundle("c_sharp")
+
+    // Alias / path / fence lookups
+    assert reg.bundle_for("Program.cs") is .Some(_)
+    assert reg.bundle_for("config.yml") is .Some(_)
+    assert reg.bundle_for("deploy.sh") is .Some(_)
+    assert reg.bundle_for("App.swift") is .Some(_)
+    assert reg.bundle_for("query.sql") is .Some(_)
+    assert reg.bundle_for("main.cpp") is .Some(_)
+    assert reg.bundle_for("Main.kt") is .Some(_)
+    assert reg.bundle_for("script.py") is .Some(_)
+    assert reg.bundle_for("Card.meta.tsx") is .Some(_)
+    assert reg.bundle_for("shader.wgsl") is .Some(_)
+
+    // Unregistered language falls back to zero-cost `pkg/syntax`
+    let fb = reg.highlighter_for("Dockerfile")?
+    assert fb.kind() == bts_core.HighlighterKind.SyntaxFallback
+}
+
+priv fn check_all_lang(
+    reg: bts_core.LanguageRegistry,
+    path: str,
+    sample: str,
+    expect_folds: bool,
+) fails { bts_runtime.BadTable, bts_runtime.BadQuery } {
+    let hl = reg.highlighter_for(path)?
+    assert hl.kind() == bts_core.HighlighterKind.TreeSitter
+    let out: Vec<bts_core.LineHighlights> = []
+    let done = hl.highlight_range(sample, 0u32, 64u32, 0u32, mut out)
+    assert done
+    let spans: u64 = 0u64
+    for lh in out {
+        spans += lh.spans.len()
+    }
+    assert spans > 0u64
+
+    let .Some(b) = reg.bundle_for(path) else {
+        assert false
+        return
+    }
+    let lang = b.load_language()?
+    let p = bts_runtime.parser_new()
+    let bytes: [u8] = sample
+    let tree = b.parse_fresh(mut p, lang, bytes)
+    let folds = bts_core.extract_folds(b, lang, tree, sample)?
+    if expect_folds {
+        assert folds.len() > 0u64
+    }
+}
+
+test "bts_all end-to-end highlight and fold across all 11 Wave 1 languages" {
+    let reg = new_all_registry()
+    check_all_lang(reg, "a.json", "{\n  \"k\": 1\n}\n", true)?
+    check_all_lang(reg, "a.wgsl", "fn vs() -> f32 {\n  return 1.0;\n}\n", true)?
+    check_all_lang(reg, "a.blood", "namespace a\npub fn f(x: u64) -> u64 {\n  x + 1\n}\n", true)?
+    check_all_lang(reg, "a.css", ".x {\n  color: red;\n}\n", true)?
+    check_all_lang(reg, "a.js", "function f(a) {\n  return a + 1\n}\n", true)?
+    check_all_lang(reg, "a.ts", "export function f(a: number): number {\n  return a + 1\n}\n", true)?
+    check_all_lang(reg, "a.tsx", "export function C() {\n  return <div />\n}\n", true)?
+    check_all_lang(reg, "a.html", "<div>\n  <p>hi</p>\n</div>\n", true)?
+    check_all_lang(reg, "a.rs", "pub fn f(x: u32) -> u32 {\n  x + 1\n}\n", true)?
+    check_all_lang(reg, "a.md", "# Title\n\n```rust\nfn main() {}\n```\n", true)?
+    check_all_lang(reg, "markdown_inline", "Hello *world* and `code`\n", false)?
+}
+
+test "bts_all end-to-end highlight and fold across all 12 Wave 2 languages" {
+    let reg = new_all_registry()
+    // Wave 2A (8)
+    check_all_lang(reg, "a.c", "int add(int a, int b) {\n  return a + b;\n}\n", true)?
+    check_all_lang(reg, "a.go", "package main\nfunc add(a int) int {\n  return a + 1\n}\n", true)?
+    check_all_lang(reg, "a.diff", "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n ctx\n-old\n+new\n", true)?
+    check_all_lang(reg, "a.toml", "[pkg]\nname = \"tinto\"\nversion = \"1.0\"\n", true)?
+    check_all_lang(reg, "a.sql", "CREATE TABLE items (\n  id INT PRIMARY KEY,\n  name TEXT\n);\n", true)?
+    check_all_lang(reg, "a.cpp", "struct Box {\n  int value;\n};\n", true)?
+    check_all_lang(reg, "a.kt", "fun greet(name: String): String {\n  return \"hi\"\n}\n", true)?
+    check_all_lang(reg, "a.py", "def add(a, b):\n    total = a + b\n    return total\n", true)?
+    // Wave 2B (4)
+    check_all_lang(reg, "a.swift", "struct User {\n  let id: Int\n}\n", true)?
+    check_all_lang(reg, "a.sh", "run() {\n  echo \"ok\"\n}\n", true)?
+    check_all_lang(reg, "a.yaml", "app:\n  name: tinto\n  port: 8080\n", true)?
+    check_all_lang(reg, "a.cs", "public class App {\n  public int Id => 1;\n}\n", true)?
+}
+
+test "bts_all incremental Highlighter edit on Wave 2B stateful languages" {
+    let reg = new_all_registry()
+
+    // YAML incremental edit
+    let hl_yaml = reg.highlighter_for("config.yaml")?
+    let y1 = "app:\n  pool: 5\n"
+    let y2 = "app:\n  pool: 9\n"
+    let out1: Vec<bts_core.LineHighlights> = []
+    assert hl_yaml.highlight_range(y1, 0u32, 10u32, 0u32, mut out1)
+    hl_yaml.edited(bts_core.TextEdit {
+        start_byte: 13u32,
+        old_end_byte: 14u32,
+        new_end_byte: 14u32,
+        start: bts_core.TextPoint { row: 1u32, col: 8u32 },
+        old_end: bts_core.TextPoint { row: 1u32, col: 9u32 },
+        new_end: bts_core.TextPoint { row: 1u32, col: 9u32 },
+    })
+    let out2: Vec<bts_core.LineHighlights> = []
+    assert hl_yaml.highlight_range(y2, 0u32, 10u32, 0u32, mut out2)
+    assert out2.len() == 2u64
+
+    // C# incremental edit
+    let hl_cs = reg.highlighter_for("Demo.cs")?
+    let c1 = "public class A {\n  public int X => 1;\n}\n"
+    let c2 = "public class A {\n  public int X => 42;\n}\n"
+    let cout1: Vec<bts_core.LineHighlights> = []
+    assert hl_cs.highlight_range(c1, 0u32, 10u32, 0u32, mut cout1)
+    hl_cs.edited(bts_core.TextEdit {
+        start_byte: 35u32,
+        old_end_byte: 36u32,
+        new_end_byte: 37u32,
+        start: bts_core.TextPoint { row: 1u32, col: 18u32 },
+        old_end: bts_core.TextPoint { row: 1u32, col: 19u32 },
+        new_end: bts_core.TextPoint { row: 1u32, col: 20u32 },
+    })
+    let cout2: Vec<bts_core.LineHighlights> = []
+    assert hl_cs.highlight_range(c2, 0u32, 10u32, 0u32, mut cout2)
+    assert cout2.len() == 3u64
+}
