@@ -1,5 +1,5 @@
 /// BTreeSitterLangs — pure-Blood incremental GLR Tree-sitter runtime, language registry, and 23 modular grammar packages.
 Workspace {
     members: ["pkg/*"]
-    toolchain: "0.0.22"
+    toolchain: "0.0.28"
 }
